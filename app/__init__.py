@@ -1,0 +1,1 @@
+"""JingQu local application package."""

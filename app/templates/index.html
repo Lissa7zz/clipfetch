@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>净取 · 视频与图集下载</title>
+    <link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}" type="image/svg+xml">
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+  </head>
+  <body data-default-save-dir="{{ default_save_dir }}">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="/" aria-label="净取首页">
+          <span class="brand-mark"><i data-lucide="arrow-down-to-line"></i></span>
+          <span>净取</span>
+        </a>
+        <div class="topbar-actions">
+          <div class="topbar-status">
+            <span class="status-dot"></span>
+            本机运行
+          </div>
+          <button id="quit-button" class="topbar-button" type="button">
+            <i data-lucide="power"></i>
+            退出程序
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="shell">
+      <section class="workspace" aria-label="链接解析">
+        <div class="intro">
+          <p class="eyebrow">DOUYIN · BILIBILI</p>
+          <h1>粘贴链接，保存原始内容</h1>
+          <p class="intro-copy">支持公开视频与图集，解析后再选择画质和保存位置。</p>
+        </div>
+
+        <form id="parse-form" class="composer">
+          <div class="composer-label">
+            <label for="link-input">分享链接或分享文案</label>
+            <button type="button" id="paste-button" class="text-button">
+              <i data-lucide="clipboard-paste"></i>
+              粘贴
+            </button>
+          </div>
+          <textarea
+            id="link-input"
+            rows="3"
+            spellcheck="false"
+            placeholder="例如：https://v.douyin.com/... 或 https://b23.tv/..."
+          ></textarea>
+          <div class="composer-footer">
+            <div class="platform-hints" aria-label="支持平台">
+              <span class="platform-hint douyin"><b>抖</b>抖音</span>
+              <span class="platform-hint bilibili"><b>B</b>哔哩哔哩</span>
+            </div>
+            <button type="submit" id="parse-button" class="primary-button">
+              <span>解析内容</span>
+              <i data-lucide="arrow-right"></i>
+            </button>
+          </div>
+        </form>
+
+        <div id="parse-message" class="message" role="alert" hidden></div>
+
+        <section id="result-section" class="result-section" hidden aria-live="polite">
+          <div id="result-card"></div>
+        </section>
+
+        <section class="settings-row" aria-label="保存设置">
+          <div class="setting-icon"><i data-lucide="folder-down"></i></div>
+          <div class="setting-copy">
+            <label for="save-dir">保存到</label>
+            <input id="save-dir" type="text" value="{{ default_save_dir }}" spellcheck="false">
+          </div>
+          <button id="choose-folder" type="button" class="secondary-button">
+            <i data-lucide="folder-open"></i>
+            选择位置
+          </button>
+        </section>
+      </section>
+
+      <aside class="queue-panel" aria-label="下载队列">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">QUEUE</p>
+            <h2>下载队列</h2>
+          </div>
+          <span id="queue-count" class="queue-count">0</span>
+        </div>
+        <div id="queue-empty" class="queue-empty">
+          <div class="empty-icon"><i data-lucide="inbox"></i></div>
+          <p>还没有下载任务</p>
+          <span>解析链接后，选择画质或图片即可开始。</span>
+        </div>
+        <div id="job-list" class="job-list"></div>
+        <div class="panel-note">
+          <i data-lucide="shield-check"></i>
+          <span>仅保存你有权下载的公开内容，请尊重作者与平台规则。</span>
+        </div>
+      </aside>
+    </main>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script src="{{ url_for('static', filename='lucide.min.js') }}"></script>
+    <script src="{{ url_for('static', filename='app.js') }}"></script>
+  </body>
+</html>
