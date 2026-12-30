@@ -14,7 +14,7 @@ import imageio_ffmpeg
 import requests
 from yt_dlp import YoutubeDL
 
-from .extractors import DESKTOP_UA, MOBILE_UA, ytdlp_options
+from .extractors import BILIBILI_COMPAT_HEADERS, DESKTOP_UA, MOBILE_UA, ytdlp_options
 
 
 RESULTS: dict[str, dict[str, Any]] = {}
@@ -30,9 +30,17 @@ RESERVED_NAMES = {
     *(f"COM{i}" for i in range(1, 10)),
     *(f"LPT{i}" for i in range(1, 10)),
 }
+ACTIVE_STATUSES = {"queued", "running"}
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"}
+VIDEO_EXTENSIONS = {".mp4", ".mov"}
+MIN_MEDIA_BYTES = {"image": 32, "video": 1024}
 
 
 class JobCancelled(RuntimeError):
+    pass
+
+
+class MediaValidationError(RuntimeError):
     pass
 
 
@@ -63,28 +71,72 @@ def safe_filename(value: str, fallback: str = "未命名作品", limit: int = 72
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
     if not cleaned:
         cleaned = fallback
-    if cleaned.upper() in RESERVED_NAMES:
+    # Windows reserves CON, NUL, COM1... even when an extension follows.
+    if cleaned.split(".", 1)[0].strip().upper() in RESERVED_NAMES:
         cleaned = f"_{cleaned}"
     return cleaned[:limit].rstrip(" .") or fallback
 
 
-def _url_extension(url: str, content_type: str | None = None) -> str:
-    content_type = (content_type or "").lower()
-    mapping = {
-        "image/jpeg": ".jpg",
-        "image/png": ".png",
-        "image/webp": ".webp",
-        "image/gif": ".gif",
-        "image/avif": ".avif",
-    }
-    for mime, ext in mapping.items():
-        if mime in content_type:
-            return ext
-    path = url.split("?", 1)[0].lower()
-    for ext in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"):
-        if path.endswith(ext):
-            return ".jpg" if ext == ".jpeg" else ext
-    return ".jpg"
+def _sniff_media(data: bytes) -> tuple[str, str] | None:
+    """Identify common image/video containers from their leading bytes."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image", ".jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image", ".png"
+    if data[:6] in {b"GIF87a", b"GIF89a"}:
+        return "image", ".gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image", ".webp"
+    if len(data) >= 12 and data[4:8] == b"ftyp":
+        brand = data[8:12].lower()
+        if brand in {b"avif", b"avis"}:
+            return "image", ".avif"
+        if brand in {b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1"}:
+            return "image", ".heic"
+        if brand.startswith(b"qt"):
+            return "video", ".mov"
+        return "video", ".mp4"
+    if data.startswith(b"\x1a\x45\xdf\xa3"):
+        return "video", ".webm"
+    return None
+
+
+def _content_type_allowed(content_type: str, expected_kind: str) -> bool:
+    content_type = content_type.lower()
+    if not content_type:
+        return True
+    if expected_kind == "image":
+        return content_type.startswith("image/") or "octet-stream" in content_type
+    return content_type.startswith(("video/", "application/mp4")) or "octet-stream" in content_type
+
+
+def _validate_media_file(path: Path, expected_kind: str, total: int | None, downloaded: int) -> str:
+    if total is not None and downloaded != total:
+        raise MediaValidationError("下载不完整（文件大小与服务器声明不一致），请重试。")
+    if downloaded < MIN_MEDIA_BYTES[expected_kind]:
+        raise MediaValidationError("服务器返回的文件为空或不完整，请重新解析后再试。")
+    with path.open("rb") as handle:
+        detected = _sniff_media(handle.read(64))
+    if not detected:
+        raise MediaValidationError("下载内容不是有效的图片或视频，链接可能已失效，请重新解析。")
+    kind, extension = detected
+    if kind != expected_kind:
+        raise MediaValidationError("下载内容与预期的媒体类型不符，本次未保存该文件。")
+    allowed = IMAGE_EXTENSIONS if expected_kind == "image" else VIDEO_EXTENSIONS
+    if extension not in allowed:
+        raise MediaValidationError("服务器返回了暂不支持的媒体格式，本次未保存该文件。")
+    return extension
+
+
+def _validate_video_output(path: Path) -> None:
+    if not path.is_file():
+        raise MediaValidationError("下载未生成视频文件，请稍后重试。")
+    if path.stat().st_size < MIN_MEDIA_BYTES["video"]:
+        raise MediaValidationError("下载生成的视频文件为空或不完整，请稍后重试。")
+    with path.open("rb") as handle:
+        detected = _sniff_media(handle.read(64))
+    if not detected or detected[0] != "video":
+        raise MediaValidationError("下载生成的视频文件校验失败，请稍后重试。")
 
 
 def _unique_path(path: Path) -> Path:
@@ -146,6 +198,13 @@ def create_job(result_id: str, mode: str, quality: str, save_dir: str) -> str:
         "updated_at": time.time(),
     }
     with LOCK:
+        for existing in JOBS.values():
+            if (
+                existing.get("result_id") == result_id
+                and existing.get("mode") == mode
+                and existing.get("status") in ACTIVE_STATUSES
+            ):
+                raise ValueError("这个作品已经在下载队列中，请等待当前任务完成。")
         JOBS[job_id] = job
     EXECUTOR.submit(_run_job, job_id, result, mode, quality, destination)
     return job_id
@@ -161,6 +220,11 @@ def list_jobs() -> list[dict[str, Any]]:
     with LOCK:
         values = [copy.deepcopy(job) for job in JOBS.values()]
     return sorted(values, key=lambda item: item["created_at"], reverse=True)[:30]
+
+
+def active_job_count() -> int:
+    with LOCK:
+        return sum(1 for job in JOBS.values() if job.get("status") in ACTIVE_STATUSES)
 
 
 def _run_job(
@@ -193,46 +257,63 @@ def _stream_to_file(
     target: Path,
     headers: dict[str, str],
     item_progress_range: tuple[float, float] | None = None,
+    expected_kind: str | None = None,
 ) -> Path:
-    target = _unique_path(target)
-    temporary = target.with_suffix(target.suffix + ".part")
-    with requests.get(url, headers=headers, stream=True, timeout=(20, 120)) as response:
-        response.raise_for_status()
-        extension = _url_extension(url, response.headers.get("content-type"))
-        if target.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif", ".mp4", ".mov"}:
-            target = _unique_path(target.with_suffix(extension))
-            temporary = target.with_suffix(target.suffix + ".part")
-        total = int(response.headers.get("content-length") or 0) or None
-        downloaded = 0
-        started = time.monotonic()
-        last_update = 0.0
-        with temporary.open("wb") as handle:
-            for chunk in response.iter_content(chunk_size=256 * 1024):
-                if not chunk:
-                    continue
-                handle.write(chunk)
-                downloaded += len(chunk)
-                now = time.monotonic()
-                if now - last_update >= 0.18:
-                    elapsed = max(now - started, 0.05)
-                    speed = downloaded / elapsed
-                    raw_percent = (downloaded / total * 100) if total else 0.0
-                    if item_progress_range:
-                        start, end = item_progress_range
-                        percent = start + (end - start) * raw_percent / 100
-                    else:
-                        percent = raw_percent
-                    _set_job(
-                        job_id,
-                        percent=round(min(percent, 99.5), 1),
-                        speed=round(speed),
-                        eta=max(0, round(((total or downloaded) - downloaded) / max(speed, 1))),
-                        downloaded=downloaded,
-                        total=total,
-                    )
-                    last_update = now
-    temporary.replace(target)
-    return target
+    if expected_kind is None:
+        expected_kind = "video" if target.suffix.lower() in VIDEO_EXTENSIONS else "image"
+    # Per-job temp names avoid two concurrent downloads writing the same .part.
+    temporary = target.with_name(f".{target.name}.{uuid4().hex[:8]}.part")
+    downloaded = 0
+    total: int | None = None
+    try:
+        with requests.get(url, headers=headers, stream=True, timeout=(20, 120)) as response:
+            response.raise_for_status()
+            content_type = response.headers.get("content-type", "")
+            if not _content_type_allowed(content_type, expected_kind):
+                raise MediaValidationError("服务器返回的不是可下载的媒体文件，链接可能已失效，请重新解析。")
+            try:
+                total = int(response.headers.get("content-length") or 0) or None
+            except (TypeError, ValueError):
+                total = None
+            started = time.monotonic()
+            last_update = 0.0
+            with temporary.open("wb") as handle:
+                for chunk in response.iter_content(chunk_size=256 * 1024):
+                    if not chunk:
+                        continue
+                    handle.write(chunk)
+                    downloaded += len(chunk)
+                    now = time.monotonic()
+                    if now - last_update >= 0.18:
+                        elapsed = max(now - started, 0.05)
+                        speed = downloaded / elapsed
+                        raw_percent = (downloaded / total * 100) if total else 0.0
+                        if item_progress_range:
+                            start, end = item_progress_range
+                            percent = start + (end - start) * raw_percent / 100
+                        else:
+                            percent = raw_percent
+                        _set_job(
+                            job_id,
+                            percent=round(min(percent, 99.5), 1),
+                            speed=round(speed),
+                            eta=max(0, round(((total or downloaded) - downloaded) / max(speed, 1))),
+                            downloaded=downloaded,
+                            total=total,
+                        )
+                        last_update = now
+        extension = _validate_media_file(temporary, expected_kind, total, downloaded)
+        final_target = target.with_suffix(extension)
+        with LOCK:
+            final_target = _unique_path(final_target)
+            os.replace(temporary, final_target)
+        return final_target
+    except Exception:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _download_direct_video(
@@ -257,6 +338,7 @@ def _download_direct_video(
         selected["url"],
         target,
         headers={"User-Agent": MOBILE_UA, "Referer": "https://www.douyin.com/"},
+        expected_kind="video",
     )
     _set_job(job_id, output_path=str(final_path))
 
@@ -315,6 +397,9 @@ def _download_ytdlp(
 
     ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
     escaped_home = str(destination).replace("%", "%%")
+    compat_options: dict[str, Any] = {}
+    if result.get("platform") == "bilibili":
+        compat_options["http_headers"] = BILIBILI_COMPAT_HEADERS
     options = ytdlp_options(
         skip_download=False,
         format=_format_selector(height),
@@ -326,6 +411,7 @@ def _download_ytdlp(
         postprocessor_hooks=[postprocessor_hook],
         paths={"home": escaped_home},
         outtmpl={"default": "%(title).72B [%(id)s].%(ext)s"},
+        **compat_options,
     )
     _set_job(job_id, stage="正在获取视频流")
     with YoutubeDL(options) as ydl:
@@ -335,8 +421,11 @@ def _download_ytdlp(
             requested = (info or {}).get("requested_downloads") or []
             if requested and requested[0].get("filepath"):
                 final_paths.append(requested[0]["filepath"])
-    if final_paths:
-        _set_job(job_id, output_path=final_paths[-1])
+    if not final_paths:
+        raise MediaValidationError("下载未生成视频文件，请稍后重试。")
+    final_path = Path(final_paths[-1])
+    _validate_video_output(final_path)
+    _set_job(job_id, output_path=str(final_path))
 
 
 def _download_images(job_id: str, result: dict[str, Any], destination: Path) -> None:
@@ -366,6 +455,7 @@ def _download_images(job_id: str, result: dict[str, Any], destination: Path) -> 
             target,
             headers=headers,
             item_progress_range=(start, end),
+            expected_kind="image",
         )
         _set_job(job_id, downloaded_items=index + 1)
 

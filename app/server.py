@@ -12,6 +12,7 @@ import requests
 from flask import Flask, Response, jsonify, render_template, request
 
 from .downloads import (
+    active_job_count,
     create_job,
     default_save_dir,
     get_job,
@@ -28,6 +29,47 @@ app = Flask(
     static_folder=str(APP_DIR / "static"),
 )
 app.json.ensure_ascii = False
+
+
+def _json_object(force: bool = False) -> dict:
+    payload = request.get_json(silent=True, force=force)
+    return payload if isinstance(payload, dict) else {}
+
+
+def _same_origin_request() -> bool:
+    fetch_site = request.headers.get("Sec-Fetch-Site", "")
+    if fetch_site and fetch_site not in {"same-origin", "none"}:
+        return False
+    origin = request.headers.get("Origin")
+    if not origin:
+        return True
+    parsed = urlparse(origin)
+    return parsed.scheme == request.scheme and parsed.netloc == request.host
+
+
+@app.before_request
+def _protect_local_api():
+    if (
+        request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        and request.path.startswith("/api/")
+        and not _same_origin_request()
+    ):
+        return jsonify({"ok": False, "error": "请求来源校验失败，请从净取页面操作。"}), 403
+    return None
+
+
+@app.after_request
+def _add_security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
+        "base-uri 'none'; form-action 'self'; object-src 'none'",
+    )
+    return response
 
 
 def _public_result(result: dict) -> dict:
@@ -47,7 +89,7 @@ def index():
 
 @app.post("/api/parse")
 def parse():
-    payload = request.get_json(silent=True) or {}
+    payload = _json_object()
     text = str(payload.get("text") or "").strip()
     if not text:
         return jsonify({"ok": False, "error": "请先粘贴视频或图文链接。"}), 400
@@ -62,7 +104,7 @@ def parse():
 
 @app.post("/api/download")
 def download():
-    payload = request.get_json(silent=True) or {}
+    payload = _json_object()
     try:
         job_id = create_job(
             str(payload.get("result_id") or ""),
@@ -90,6 +132,21 @@ def job(job_id: str):
 
 @app.post("/api/quit")
 def quit_app():
+    payload = _json_object()
+    active = active_job_count()
+    if active and payload.get("force") is not True:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "code": "active_jobs",
+                    "active": active,
+                    "error": f"还有 {active} 个下载任务未完成。退出会中断正在写入的文件，请确认后再退出。",
+                }
+            ),
+            409,
+        )
+
     def exit_process():
         os._exit(0)
 
@@ -99,7 +156,10 @@ def quit_app():
 
 @app.post("/api/choose-folder")
 def choose_folder():
-    initial = str(request.get_json(silent=True, force=True).get("initial") or default_save_dir())
+    payload = request.get_json(silent=True, force=True)
+    if not isinstance(payload, dict):
+        return jsonify({"ok": False, "error": "请求格式不正确。"}), 400
+    initial = str(payload.get("initial") or default_save_dir())
     try:
         dialog_script = r"""
 Add-Type -AssemblyName System.Windows.Forms
@@ -140,6 +200,7 @@ $owner.Dispose()
 
 ALLOWED_IMAGE_SUFFIXES = (
     ".hdslb.com",
+    ".biliimg.com",
     ".douyinpic.com",
     ".douyinvod.com",
     ".douyin.com",
@@ -147,6 +208,7 @@ ALLOWED_IMAGE_SUFFIXES = (
     ".bilibili.com",
     ".biliapi.net",
 )
+BILIBILI_IMAGE_SUFFIXES = (".hdslb.com", ".biliimg.com", ".bilibili.com", ".biliapi.net")
 
 
 def _image_url_allowed(url: str) -> bool:
@@ -163,11 +225,16 @@ def image_proxy():
     if not url or not _image_url_allowed(url):
         return Response(status=400)
     try:
+        host = (urlparse(url).hostname or "").lower()
         upstream = requests.get(
             url,
             headers={
                 "User-Agent": "Mozilla/5.0",
-                "Referer": "https://www.bilibili.com/" if "hdslb" in url else "https://www.douyin.com/",
+                "Referer": (
+                    "https://www.bilibili.com/"
+                    if host.endswith(BILIBILI_IMAGE_SUFFIXES)
+                    else "https://www.douyin.com/"
+                ),
             },
             timeout=18,
             stream=True,

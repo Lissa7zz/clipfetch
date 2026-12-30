@@ -2,7 +2,12 @@ const state = {
   result: null,
   jobs: new Map(),
   pollTimer: null,
+  polling: false,
+  pollInFlight: false,
+  pollFailures: 0,
+  parsing: false,
   busyDownload: false,
+  exited: false,
 };
 
 const elements = {
@@ -20,12 +25,19 @@ const elements = {
   queueEmpty: document.querySelector("#queue-empty"),
   jobList: document.querySelector("#job-list"),
   toast: document.querySelector("#toast"),
+  runtimeStatus: document.querySelector("#runtime-status"),
+  statusDot: document.querySelector(".status-dot"),
 };
 
 const platformNames = {
   douyin: "抖音",
   bilibili: "哔哩哔哩",
 };
+const ACTIVE_JOB_STATUSES = new Set(["queued", "running"]);
+const POLL_INTERVAL_MS = 800;
+const POLL_MAX_BACKOFF_MS = 5000;
+
+const isActiveJob = (job) => ACTIVE_JOB_STATUSES.has(job.status);
 
 const escapeHtml = (value) =>
   String(value ?? "")
@@ -44,6 +56,13 @@ function icons() {
 function showMessage(message) {
   elements.message.textContent = message;
   elements.message.hidden = !message;
+}
+
+function setRuntimeStatus(label, offline = false) {
+  if (elements.runtimeStatus) {
+    elements.runtimeStatus.textContent = label;
+  }
+  elements.statusDot?.classList.toggle("offline", offline);
 }
 
 let toastTimer;
@@ -98,7 +117,10 @@ async function requestJson(url, options = {}) {
     throw new Error("程序返回了无法识别的数据。");
   }
   if (!response.ok || !payload.ok) {
-    throw new Error(payload.error || "请求失败，请稍后重试。");
+    const error = new Error(payload.error || "请求失败，请稍后重试。");
+    error.status = response.status;
+    error.code = payload.code;
+    throw error;
   }
   return payload.data;
 }
@@ -135,13 +157,13 @@ function renderResult(result) {
   const platform = platformNames[result.platform] || result.platform;
   const duration = formatDuration(result.duration);
   const thumbnail = result.thumbnail_proxy
-    ? `<img src="${escapeHtml(result.thumbnail_proxy)}" alt="" onerror="this.remove()">`
+    ? `<img src="${escapeHtml(result.thumbnail_proxy)}" alt="">`
     : "";
 
   const pills = [];
   if (video) {
     const qualities = video.qualities || [];
-    pills.push(`<span class="content-pill">视频 · ${escapeHtml(qualities[0]?.label || "原始画质")}</span>`);
+    pills.push(`<span class="content-pill">视频 · 最高可用 ${escapeHtml(qualities[0]?.label || "原始画质")}</span>`);
   }
   if (images.length) {
     pills.push(`<span class="content-pill images">图集 · ${images.length} 张</span>`);
@@ -215,6 +237,14 @@ function renderResult(result) {
     </article>
   `;
   elements.resultSection.hidden = false;
+  const thumbnailImage = elements.resultCard.querySelector(".cover-wrap img");
+  if (thumbnailImage) {
+    const removeBrokenThumbnail = () => thumbnailImage.remove();
+    thumbnailImage.addEventListener("error", removeBrokenThumbnail);
+    if (thumbnailImage.complete && thumbnailImage.naturalWidth === 0) {
+      removeBrokenThumbnail();
+    }
+  }
   elements.resultCard.querySelectorAll("[data-download-mode]").forEach((button) => {
     button.addEventListener("click", () => startDownload(button.dataset.downloadMode, button));
   });
@@ -223,6 +253,7 @@ function renderResult(result) {
 
 async function parseLink(event) {
   event.preventDefault();
+  if (state.parsing || state.exited) return;
   const text = elements.input.value.trim();
   showMessage("");
   if (!text) {
@@ -230,6 +261,7 @@ async function parseLink(event) {
     elements.input.focus();
     return;
   }
+  state.parsing = true;
   setParsing(true);
   elements.resultSection.hidden = true;
   try {
@@ -241,6 +273,7 @@ async function parseLink(event) {
   } catch (error) {
     showMessage(error.message);
   } finally {
+    state.parsing = false;
     setParsing(false);
     icons();
   }
@@ -278,20 +311,40 @@ async function chooseFolder() {
 }
 
 async function quitApplication() {
+  if (state.exited) return;
   elements.quitButton.disabled = true;
   try {
-    await requestJson("/api/quit", { method: "POST", body: "{}" });
+    try {
+      await requestJson("/api/quit", { method: "POST", body: JSON.stringify({ force: false }) });
+    } catch (error) {
+      if (error.status !== 409) throw error;
+      const confirmed = window.confirm(`${error.message}\n\n确定仍要退出吗？`);
+      if (!confirmed) {
+        elements.quitButton.disabled = false;
+        return;
+      }
+      await requestJson("/api/quit", { method: "POST", body: JSON.stringify({ force: true }) });
+    }
+    state.exited = true;
+    stopPolling();
+    setRuntimeStatus("已退出", true);
+    elements.parseButton.disabled = true;
+    elements.pasteButton.disabled = true;
+    elements.chooseFolder.disabled = true;
+    elements.resultCard.querySelectorAll("[data-download-mode]").forEach((button) => {
+      button.disabled = true;
+    });
     showToast("程序已退出，现在可以关闭此页面");
     elements.quitButton.innerHTML = '<i data-lucide="power"></i> 已退出';
     icons();
-  } catch {
+  } catch (error) {
     elements.quitButton.disabled = false;
-    showToast("程序已在退出，或后台进程已经关闭");
+    showToast(error.status === 409 ? error.message : "退出失败，请稍后重试。");
   }
 }
 
 async function startDownload(mode, button) {
-  if (!state.result || state.busyDownload) return;
+  if (!state.result || state.busyDownload || state.exited) return;
   const saveDir = elements.saveDir.value.trim();
   if (!saveDir) {
     showToast("请先设置保存位置");
@@ -379,25 +432,64 @@ function renderJobs() {
 }
 
 async function refreshJobs() {
+  if (state.pollInFlight || state.exited) return;
+  state.pollInFlight = true;
+  let active = false;
   try {
     const jobs = await requestJson("/api/jobs");
+    if (state.exited) return;
     state.jobs = new Map(jobs.map((job) => [job.id, job]));
     renderJobs();
-    const active = jobs.some((job) => ["queued", "running"].includes(job.status));
-    if (!active) stopPolling();
+    state.pollFailures = 0;
+    setRuntimeStatus("本机运行", false);
+    active = jobs.some(isActiveJob);
+    if (!active) {
+      stopPolling();
+      return;
+    }
   } catch {
-    stopPolling();
+    if (state.exited) return;
+    state.pollFailures += 1;
+    setRuntimeStatus("连接中断，正在重试…", true);
+  } finally {
+    state.pollInFlight = false;
+  }
+  if (state.polling) {
+    const delay = state.pollFailures
+      ? Math.min(POLL_MAX_BACKOFF_MS, POLL_INTERVAL_MS * 2 ** Math.min(state.pollFailures - 1, 3))
+      : POLL_INTERVAL_MS;
+    scheduleNextPoll(delay);
   }
 }
 
+function scheduleNextPoll(delay) {
+  if (!state.polling || state.exited) return;
+  if (state.pollTimer) {
+    window.clearTimeout(state.pollTimer);
+  }
+  if (document.hidden) {
+    state.pollTimer = null;
+    return;
+  }
+  state.pollTimer = window.setTimeout(() => {
+    state.pollTimer = null;
+    refreshJobs();
+  }, delay);
+}
+
 function startPolling() {
-  if (state.pollTimer) return;
-  state.pollTimer = window.setInterval(refreshJobs, 650);
+  if (state.polling || state.exited) return;
+  state.polling = true;
+  state.pollFailures = 0;
+  if (!document.hidden) {
+    refreshJobs();
+  }
 }
 
 function stopPolling() {
+  state.polling = false;
   if (state.pollTimer) {
-    window.clearInterval(state.pollTimer);
+    window.clearTimeout(state.pollTimer);
     state.pollTimer = null;
   }
 }
@@ -411,10 +503,18 @@ elements.input.addEventListener("keydown", (event) => {
     elements.form.requestSubmit();
   }
 });
-
-icons();
-refreshJobs().then(() => {
-  if ([...state.jobs.values()].some((job) => ["queued", "running"].includes(job.status))) {
-    startPolling();
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    if (state.pollTimer) {
+      window.clearTimeout(state.pollTimer);
+      state.pollTimer = null;
+    }
+    return;
+  }
+  if (state.polling && !state.exited && !state.pollInFlight) {
+    refreshJobs();
   }
 });
+
+icons();
+startPolling();

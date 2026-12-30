@@ -141,6 +141,11 @@ button {
   box-shadow: 0 0 0 4px rgba(24, 166, 125, 0.12);
 }
 
+.status-dot.offline {
+  background: #9aa7a1;
+  box-shadow: 0 0 0 4px rgba(154, 167, 161, 0.14);
+}
+
 .shell {
   width: min(1180px, calc(100% - 40px));
   margin: 0 auto;
@@ -396,6 +401,10 @@ input:focus {
   height: 100%;
   display: block;
   object-fit: cover;
+}
+
+.cover-wrap img + .cover-fallback {
+  display: none;
 }
 
 .cover-fallback {

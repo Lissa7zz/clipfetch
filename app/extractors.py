@@ -22,7 +22,15 @@ MOBILE_UA = (
     "MicroMessenger/8.0.47"
 )
 
-URL_RE = re.compile(r"(?:https?://|(?:www\.|v\.|b23\.tv)[A-Za-z0-9.-]+/)[^\s<>\"'，。！？；、）】]+")
+URL_RE = re.compile(
+    r"(?:https?://[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::\d+)?/|"
+    r"(?:(?:www|v|m)\.)?(?:douyin\.com|bilibili\.com|b23\.tv)/)"
+    r"[A-Za-z0-9\-._~:/?#@!$&*+,;=%]+"
+)
+URL_TRAILING_PUNCTUATION = ".,;!?)]}，。；！？）】」』》”’"
+BILIBILI_COMPAT_UA = "Wget/1.21"
+BILIBILI_COMPAT_HEADERS = {"User-Agent": BILIBILI_COMPAT_UA}
+BILIBILI_RISK_MARKERS = ("http error 412", "precondition failed", "risk control", "风控")
 DOUYIN_ID_RE = re.compile(r"/(?:video|note|slides)/(\d+)")
 DOUYIN_MODAL_RE = re.compile(r"(?:[?&](?:modal_id|aweme_id)=)(\d+)")
 BILIBILI_ID_RE = re.compile(r"(BV[0-9A-Za-z]{10})")
@@ -44,8 +52,8 @@ def extract_first_url(text: str) -> str:
     match = URL_RE.search(text or "")
     if not match:
         raise ExtractError("没有找到有效链接，请粘贴完整分享文案或网址。")
-    url = html.unescape(match.group(0)).rstrip(".,;!?)]}，。；！？）】")
-    if url.startswith("v.") or url.startswith("www.") or url.startswith("b23.tv"):
+    url = html.unescape(match.group(0)).rstrip(URL_TRAILING_PUNCTUATION)
+    if not re.match(r"https?://", url, flags=re.IGNORECASE):
         url = "https://" + url
     return url
 
@@ -165,21 +173,41 @@ def _first_video_info(info: dict[str, Any]) -> dict[str, Any]:
     return info
 
 
+def _is_bilibili_risk_error(exc: Exception) -> bool:
+    message = str(exc).lower()
+    return any(marker in message for marker in BILIBILI_RISK_MARKERS)
+
+
+def _run_ytdlp_extract(url: str, headers: dict[str, str] | None = None) -> dict[str, Any]:
+    extra: dict[str, Any] = {"http_headers": headers} if headers else {}
+    with YoutubeDL(ytdlp_options(**extra)) as ydl:
+        return ydl.extract_info(url, download=False)
+
+
+def _ytdlp_error_message(exc: Exception) -> str:
+    lowered = str(exc).lower()
+    if _is_bilibili_risk_error(exc):
+        return "哔哩哔哩暂时限制了当前网络的访问（HTTP 412 风控），请稍后重试或切换网络。"
+    if "login" in lowered or "cookie" in lowered:
+        return "该内容需要登录或已限制公开访问，暂时无法解析。"
+    if "geo" in lowered or "region" in lowered:
+        return "该内容存在地区限制，当前网络无法解析。"
+    if "deleted" in lowered or "unavailable" in lowered:
+        return "作品可能已删除、设为私密或暂时不可用。"
+    return "平台没有返回可下载内容，请稍后重试或换用完整作品链接。"
+
+
 def _extract_with_ytdlp(url: str) -> dict[str, Any]:
     try:
-        with YoutubeDL(ytdlp_options()) as ydl:
-            info = ydl.extract_info(url, download=False)
+        info = _run_ytdlp_extract(url)
     except Exception as exc:
-        message = str(exc)
-        if "login" in message.lower() or "cookie" in message.lower():
-            message = "该内容需要登录或已限制公开访问，暂时无法解析。"
-        elif "geo" in message.lower() or "region" in message.lower():
-            message = "该内容存在地区限制，当前网络无法解析。"
-        elif "deleted" in message.lower() or "unavailable" in message.lower():
-            message = "作品可能已删除、设为私密或暂时不可用。"
+        if _is_bilibili(url) and _is_bilibili_risk_error(exc):
+            try:
+                info = _run_ytdlp_extract(url, BILIBILI_COMPAT_HEADERS)
+            except Exception as retry_exc:
+                raise ExtractError(_ytdlp_error_message(retry_exc)) from retry_exc
         else:
-            message = "平台没有返回可下载内容，请稍后重试或换用完整作品链接。"
-        raise ExtractError(message) from exc
+            raise ExtractError(_ytdlp_error_message(exc)) from exc
     if not info:
         raise ExtractError("没有解析到可下载内容。")
     return _first_video_info(info)
