@@ -28,13 +28,25 @@ from .extractors import (
     ytdlp_options,
 )
 from .runtime import log_event, temp_dir
-from .state import persisted_jobs, save_persisted_jobs
+from .state import get_setting, persisted_jobs, save_persisted_jobs
 
 LOGGER = logging.getLogger("clipfetch")
 RESULTS: dict[str, dict[str, Any]] = {}
 JOBS: dict[str, dict[str, Any]] = {}
 LOCK = threading.RLock()
-MAX_WORKERS = max(1, min(int(os.environ.get("CLIPFETCH_MAX_WORKERS", "2")), 8))
+
+def configured_worker_count() -> int:
+    raw = os.environ.get("CLIPFETCH_MAX_WORKERS")
+    if raw is None:
+        raw = get_setting("max_workers", 2)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = 2
+    return max(1, min(value, 8))
+
+
+MAX_WORKERS = configured_worker_count()
 EXECUTOR = ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="download")
 MAX_JOBS = 200
 INVALID_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')

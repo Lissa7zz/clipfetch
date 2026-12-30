@@ -209,6 +209,12 @@ class PersistenceAndServerTests(unittest.TestCase):
         set_setting("notifications", False)
         self.assertIs(get_setting("notifications"), False)
 
+    def test_configured_worker_count_reads_persisted_setting(self):
+        set_setting("max_workers", 4)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CLIPFETCH_MAX_WORKERS", None)
+            self.assertEqual(downloads.configured_worker_count(), 4)
+
     def test_api_token_is_required_for_writes(self):
         server.app.config["API_TOKEN"] = "secret-token"
         denied = self.client.post("/api/parse", json={"text": "x"})
