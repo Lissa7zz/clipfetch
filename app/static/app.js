@@ -1,13 +1,27 @@
+const token = document.querySelector('meta[name="clipfetch-token"]')?.content || "";
 const state = {
   result: null,
+  batchResults: [],
   jobs: new Map(),
+  previousStatuses: new Map(),
+  jobNodes: new Map(),
+  jobHashes: new Map(),
+  filter: "all",
   pollTimer: null,
   polling: false,
   pollInFlight: false,
   pollFailures: 0,
+  lastSnapshotAt: 0,
   parsing: false,
+  parseTasks: [],
+  parsePollTimer: null,
+  parseStartedAt: 0,
+  parseCancelled: false,
   busyDownload: false,
   exited: false,
+  settings: { save_dir: "", cookie_file: "", auto_open: false, notifications: true, max_workers: 2 },
+  jobsTotal: 0,
+  activeCount: 0,
 };
 
 const elements = {
@@ -15,29 +29,54 @@ const elements = {
   input: document.querySelector("#link-input"),
   parseButton: document.querySelector("#parse-button"),
   pasteButton: document.querySelector("#paste-button"),
+  parseProgress: document.querySelector("#parse-progress"),
+  parseStage: document.querySelector("#parse-stage"),
+  parseElapsed: document.querySelector("#parse-elapsed"),
+  parseCancel: document.querySelector("#parse-cancel"),
   message: document.querySelector("#parse-message"),
   resultSection: document.querySelector("#result-section"),
   resultCard: document.querySelector("#result-card"),
   saveDir: document.querySelector("#save-dir"),
   chooseFolder: document.querySelector("#choose-folder"),
   quitButton: document.querySelector("#quit-button"),
+  settingsButton: document.querySelector("#settings-button"),
+  diagnosticsButton: document.querySelector("#diagnostics-button"),
   queueCount: document.querySelector("#queue-count"),
   queueEmpty: document.querySelector("#queue-empty"),
   jobList: document.querySelector("#job-list"),
   toast: document.querySelector("#toast"),
   runtimeStatus: document.querySelector("#runtime-status"),
   statusDot: document.querySelector(".status-dot"),
+  mobileProgress: document.querySelector("#mobile-progress"),
+  mobileProgressTitle: document.querySelector("#mobile-progress-title"),
+  mobileProgressStage: document.querySelector("#mobile-progress-stage"),
+  mobileProgressPercent: document.querySelector("#mobile-progress-percent"),
+  mobileProgressBar: document.querySelector("#mobile-progress-bar"),
+  settingsDialog: document.querySelector("#settings-dialog"),
+  settingsForm: document.querySelector("#settings-form"),
+  settingSaveDir: document.querySelector("#setting-save-dir"),
+  settingCookieFile: document.querySelector("#setting-cookie-file"),
+  settingAutoOpen: document.querySelector("#setting-auto-open"),
+  settingNotifications: document.querySelector("#setting-notifications"),
+  settingWorkers: document.querySelector("#setting-workers"),
+  settingsCancel: document.querySelector("#settings-cancel"),
+  diagnosticsDialog: document.querySelector("#diagnostics-dialog"),
+  diagnosticsContent: document.querySelector("#diagnostics-content"),
+  diagnosticsClose: document.querySelector("#diagnostics-close"),
+  diagnosticsCopy: document.querySelector("#diagnostics-copy"),
+  diagnosticsLog: document.querySelector("#diagnostics-log"),
+  updateCheck: document.querySelector("#update-check"),
+  quitDialog: document.querySelector("#quit-dialog"),
+  quitDialogCopy: document.querySelector("#quit-dialog-copy"),
+  quitBack: document.querySelector("#quit-back"),
 };
 
-const platformNames = {
-  douyin: "抖音",
-  bilibili: "哔哩哔哩",
-};
-const ACTIVE_JOB_STATUSES = new Set(["queued", "running"]);
+const platformNames = { douyin: "抖音", bilibili: "哔哩哔哩" };
+const ACTIVE_JOB_STATUSES = new Set(["queued", "running", "cancelling"]);
 const POLL_INTERVAL_MS = 800;
 const POLL_MAX_BACKOFF_MS = 5000;
-
 const isActiveJob = (job) => ACTIVE_JOB_STATUSES.has(job.status);
+const sleep = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
 const escapeHtml = (value) =>
   String(value ?? "")
@@ -48,31 +87,38 @@ const escapeHtml = (value) =>
     .replaceAll("'", "&#039;");
 
 function icons() {
-  if (window.lucide) {
-    window.lucide.createIcons({ attrs: { "aria-hidden": "true" } });
-  }
+  if (window.lucide) window.lucide.createIcons({ attrs: { "aria-hidden": "true" } });
 }
 
-function showMessage(message) {
-  elements.message.textContent = message;
+function showMessage(message, detail = "") {
+  elements.message.replaceChildren();
   elements.message.hidden = !message;
+  if (!message) return;
+  const text = document.createElement("strong");
+  text.textContent = message;
+  elements.message.append(text);
+  if (detail) {
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = "技术详情";
+    const pre = document.createElement("pre");
+    pre.textContent = detail;
+    details.append(summary, pre);
+    elements.message.append(details);
+  }
 }
 
 function setRuntimeStatus(label, offline = false) {
-  if (elements.runtimeStatus) {
-    elements.runtimeStatus.textContent = label;
-  }
+  if (elements.runtimeStatus) elements.runtimeStatus.textContent = label;
   elements.statusDot?.classList.toggle("offline", offline);
 }
 
 let toastTimer;
-function showToast(message) {
+function showToast(message, duration = 2600) {
   elements.toast.textContent = message;
   elements.toast.classList.add("visible");
   window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => {
-    elements.toast.classList.remove("visible");
-  }, 2600);
+  toastTimer = window.setTimeout(() => elements.toast.classList.remove("visible"), duration);
 }
 
 function formatDuration(seconds) {
@@ -80,10 +126,9 @@ function formatDuration(seconds) {
   const rounded = Math.round(seconds);
   const minutes = Math.floor(rounded / 60);
   const remainder = rounded % 60;
-  if (minutes >= 60) {
-    return `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`;
-  }
-  return `${minutes}:${String(remainder).padStart(2, "0")}`;
+  return minutes >= 60
+    ? `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`
+    : `${minutes}:${String(remainder).padStart(2, "0")}`;
 }
 
 function formatBytes(bytes) {
@@ -94,64 +139,248 @@ function formatBytes(bytes) {
   return `${number >= 10 || index === 0 ? number.toFixed(0) : number.toFixed(1)} ${units[index]}`;
 }
 
-function formatSpeed(bytes) {
-  const value = formatBytes(bytes);
-  return value ? `${value}/s` : "";
-}
-
+const formatSpeed = (bytes) => (formatBytes(bytes) ? `${formatBytes(bytes)}/s` : "");
 function formatEta(seconds) {
   if (!Number.isFinite(seconds) || seconds <= 0) return "";
-  if (seconds < 60) return `剩余 ${Math.ceil(seconds)} 秒`;
-  return `剩余 ${Math.ceil(seconds / 60)} 分钟`;
+  return seconds < 60 ? `剩余 ${Math.ceil(seconds)} 秒` : `剩余 ${Math.ceil(seconds / 60)} 分钟`;
 }
 
 async function requestJson(url, options = {}) {
-  const response = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-    ...options,
-  });
-  let payload;
+  const controller = new AbortController();
+  const timeoutMs = Number(options.timeoutMs || 45000);
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    payload = await response.json();
-  } catch {
-    throw new Error("程序返回了无法识别的数据。");
-  }
-  if (!response.ok || !payload.ok) {
-    const error = new Error(payload.error || "请求失败，请稍后重试。");
-    error.status = response.status;
-    error.code = payload.code;
+    const response = await fetch(url, {
+      ...options,
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        "X-ClipFetch-Token": token,
+        ...(options.headers || {}),
+      },
+    });
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new Error("程序返回了无法识别的数据。");
+    }
+    if (!response.ok || !payload.ok) {
+      const error = new Error(payload.error || "请求失败，请稍后重试。");
+      error.status = response.status;
+      error.code = payload.code;
+      error.detail = payload.detail;
+      error.payload = payload;
+      throw error;
+    }
+    return payload.data;
+  } catch (error) {
+    if (error.name === "AbortError") throw new Error("请求超时，请稍后重试。");
     throw error;
+  } finally {
+    window.clearTimeout(timeout);
   }
-  return payload.data;
+}
+
+async function loadSettings() {
+  try {
+    state.settings = await requestJson("/api/settings");
+    elements.saveDir.value = state.settings.save_dir;
+  } catch {
+    elements.saveDir.value = elements.saveDir.value || document.body.dataset.defaultSaveDir || "";
+  }
+}
+
+function fillSettingsDialog() {
+  elements.settingSaveDir.value = elements.saveDir.value || state.settings.save_dir;
+  elements.settingCookieFile.value = state.settings.cookie_file || "";
+  elements.settingAutoOpen.checked = Boolean(state.settings.auto_open);
+  elements.settingNotifications.checked = state.settings.notifications !== false;
+  elements.settingWorkers.value = state.settings.max_workers || 2;
+}
+
+function openSettings() {
+  fillSettingsDialog();
+  elements.settingsDialog.showModal();
+}
+
+async function saveSettings(event) {
+  event.preventDefault();
+  try {
+    const updated = await requestJson("/api/settings", {
+      method: "PATCH",
+      body: JSON.stringify({
+        save_dir: elements.settingSaveDir.value.trim(),
+        cookie_file: elements.settingCookieFile.value.trim(),
+        auto_open: elements.settingAutoOpen.checked,
+        notifications: elements.settingNotifications.checked,
+        max_workers: Number(elements.settingWorkers.value),
+      }),
+    });
+    state.settings = updated;
+    elements.saveDir.value = updated.save_dir;
+    elements.settingsDialog.close();
+    showToast("设置已保存");
+    if (updated.notifications && "Notification" in window && Notification.permission === "default") {
+      await Notification.requestPermission();
+    }
+  } catch (error) {
+    showToast(error.message);
+  }
 }
 
 function setParsing(active) {
+  state.parsing = active;
   elements.parseButton.disabled = active;
+  elements.pasteButton.disabled = active;
+  elements.parseProgress.hidden = !active;
   const label = elements.parseButton.querySelector("span");
-  const icon = elements.parseButton.querySelector("svg");
   label.textContent = active ? "正在解析" : "解析内容";
-  if (icon) {
-    icon.classList.toggle("spin", active);
+  const icon = elements.parseButton.querySelector("svg");
+  if (icon) icon.classList.toggle("spin", active);
+  if (active) {
+    state.parseStartedAt = performance.now();
+    window.clearInterval(state.parsePollTimer);
+    state.parsePollTimer = window.setInterval(() => {
+      elements.parseElapsed.textContent = `已用时 ${((performance.now() - state.parseStartedAt) / 1000).toFixed(1)} 秒`;
+    }, 100);
+  } else {
+    window.clearInterval(state.parsePollTimer);
+    state.parsePollTimer = null;
   }
 }
 
-function optionRow(mode, main, sub, control) {
-  return `
-    <div class="download-row" data-mode="${mode}">
-      <div class="option-icon ${mode === "images" ? "images" : ""}">
-        <i data-lucide="${mode === "images" ? "images" : "clapperboard"}"></i>
-      </div>
-      <div class="option-copy">
-        <strong>${main}</strong>
-        <span>${sub}</span>
-      </div>
-      ${control}
-    </div>
-  `;
+function setParseStage(stage) {
+  elements.parseStage.textContent = stage || "正在解析";
 }
 
-function renderResult(result) {
+function inputLines(text) {
+  return text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+}
+
+async function pollParseTask(taskId) {
+  while (!state.parseCancelled) {
+    const task = await requestJson(`/api/parse/${encodeURIComponent(taskId)}`);
+    setParseStage(task.stage || "正在解析");
+    if (["completed", "failed", "cancelled"].includes(task.status)) return task;
+    await sleep(320);
+  }
+  return { id: taskId, status: "cancelled", error: "解析已取消" };
+}
+
+async function parseLink(event) {
+  event.preventDefault();
+  if (state.parsing || state.exited) return;
+  const text = elements.input.value.trim();
+  showMessage("");
+  if (!text) {
+    showMessage("请先粘贴抖音或哔哩哔哩的分享链接。");
+    elements.input.focus();
+    return;
+  }
+  state.parseCancelled = false;
+  state.parseTasks = [];
+  state.batchResults = [];
+  setParsing(true);
+  setParseStage("正在创建解析任务");
+  elements.resultSection.hidden = true;
+  try {
+    const lines = inputLines(text);
+    if (lines.length > 1) {
+      const batch = await requestJson("/api/parse-batch", {
+        method: "POST",
+        body: JSON.stringify({ lines }),
+      });
+      state.parseTasks = batch.tasks || [];
+    } else {
+      state.parseTasks = [
+        await requestJson("/api/parse/start", {
+          method: "POST",
+          body: JSON.stringify({ text }),
+        }),
+      ];
+    }
+    const finished = [];
+    for (let index = 0; index < state.parseTasks.length; index += 1) {
+      if (state.parseCancelled) break;
+      const prefix = state.parseTasks.length > 1 ? `批量 ${index + 1}/${state.parseTasks.length} · ` : "";
+      setParseStage(`${prefix}${state.parseTasks[index].stage || "正在解析"}`);
+      const task = await pollParseTask(state.parseTasks[index].id);
+      finished.push(task);
+    }
+    if (state.parseCancelled) throw new Error("解析已取消");
+    const completed = finished.filter((task) => task.status === "completed" && task.result);
+    if (!completed.length) {
+      const failed = finished.find((task) => task.error);
+      const error = new Error(failed?.error || "没有解析到可下载内容。");
+      error.detail = failed?.detail || "";
+      throw error;
+    }
+    state.batchResults = completed.map((task) => task.result);
+    renderResult(state.batchResults[0], true);
+    if (finished.length > 1) {
+      const failedCount = finished.filter((task) => task.status !== "completed").length;
+      showToast(`已解析 ${completed.length}/${finished.length} 条${failedCount ? `，${failedCount} 条失败` : ""}`);
+    }
+  } catch (error) {
+    showMessage(error.message, error.detail);
+  } finally {
+    setParsing(false);
+    icons();
+  }
+}
+
+async function cancelParsing() {
+  state.parseCancelled = true;
+  setParseStage("正在取消解析");
+  await Promise.allSettled(
+    state.parseTasks
+      .filter((task) => ["queued", "running"].includes(task.status))
+      .map((task) => requestJson(`/api/parse/${encodeURIComponent(task.id)}/cancel`, { method: "POST", body: "{}" })),
+  );
+  setParsing(false);
+  showToast("解析已取消");
+}
+
+function qualityMeta(quality) {
+  if (!quality) return [];
+  return [
+    quality.codec ? `编码 ${quality.codec}` : "",
+    quality.fps ? `${quality.fps} FPS` : "",
+    quality.size ? `约 ${formatBytes(quality.size)}` : "",
+    quality.has_audio === false ? "无音轨" : "",
+  ].filter(Boolean);
+}
+
+function selectedImageIndices() {
+  return [...elements.resultCard.querySelectorAll("[data-image-index]:checked")].map((input) =>
+    Number(input.dataset.imageIndex),
+  );
+}
+
+function updateImageSelectionSummary() {
+  const inputs = [...elements.resultCard.querySelectorAll("[data-image-index]")];
+  const selected = inputs.filter((input) => input.checked).length;
+  const summary = elements.resultCard.querySelector("#image-selection-summary");
+  if (summary) summary.textContent = `已选 ${selected} / ${inputs.length} 张`;
+  const button = elements.resultCard.querySelector('[data-download-mode="images"]');
+  if (button) {
+    button.disabled = selected === 0;
+    button.innerHTML = `<i data-lucide="images"></i> 保存所选 ${selected} 张`;
+    icons();
+  }
+}
+
+function setAllImages(selected) {
+  elements.resultCard.querySelectorAll("[data-image-index]").forEach((input) => {
+    input.checked = selected;
+  });
+  updateImageSelectionSummary();
+}
+
+function renderResult(result, preserveBatch = false) {
   state.result = result;
+  if (!preserveBatch) state.batchResults = [result];
   const video = result.video;
   const images = result.images || [];
   const platform = platformNames[result.platform] || result.platform;
@@ -159,70 +388,92 @@ function renderResult(result) {
   const thumbnail = result.thumbnail_proxy
     ? `<img src="${escapeHtml(result.thumbnail_proxy)}" alt="">`
     : "";
+  const batchTabs = state.batchResults.length > 1
+    ? `<div class="batch-tabs" role="tablist" aria-label="批量解析结果">${state.batchResults
+        .map(
+          (item, index) => `<button type="button" class="batch-tab ${item === result ? "active" : ""}" data-batch-index="${index}">${index + 1}. ${escapeHtml(item.title)}</button>`,
+        )
+        .join("")}</div>`
+    : "";
 
   const pills = [];
   if (video) {
     const qualities = video.qualities || [];
-    pills.push(`<span class="content-pill">视频 · 最高可用 ${escapeHtml(qualities[0]?.label || "原始画质")}</span>`);
+    pills.push(`<span class="content-pill">视频 · 最高可用 ${escapeHtml(qualities[0]?.label || "公开画质")}</span>`);
   }
   if (images.length) {
-    pills.push(`<span class="content-pill images">图集 · ${images.length} 张</span>`);
+    const coverOnly = images.every((image) => image.role === "article_cover");
+    pills.push(`<span class="content-pill images">${coverOnly ? "图文封面" : "图片"} · ${images.length} 张</span>`);
   }
 
   let options = "";
   if (video) {
     const qualities = video.qualities || [];
-    const selector = `
-      <select class="quality-select" id="quality-select" aria-label="视频画质">
-        ${qualities
-          .map(
-            (quality) =>
-              `<option value="${escapeHtml(quality.value)}">${escapeHtml(quality.label)}</option>`,
-          )
-          .join("")}
-      </select>
-    `;
+    const pages = video.pages || [];
+    const qualityOptions = qualities
+      .map((quality, index) => {
+        const meta = qualityMeta(quality);
+        const suffix = meta.length ? ` · ${meta.join(" · ")}` : "";
+        return `<option value="${escapeHtml(quality.value)}">${escapeHtml(quality.label)}${escapeHtml(suffix)}</option>`;
+      })
+      .join("");
+    const pageSelector = pages.length > 1
+      ? `<div class="page-row"><label for="page-select">分 P</label><select id="page-select" class="page-select">${pages
+          .map((page) => `<option value="${page.index}" ${page.index === (video.selected_page || 1) ? "selected" : ""}>P${page.index} · ${escapeHtml(page.title)}</option>`)
+          .join("")}</select></div>`
+      : "";
     options += `
       <div class="download-row">
         <div class="option-icon"><i data-lucide="clapperboard"></i></div>
         <div class="option-copy">
           <strong>视频</strong>
-          <span>导出为 MP4</span>
+          <span>合并为 MP4，不重新编码</span>
         </div>
-        ${selector}
+        <select class="quality-select" id="quality-select" aria-label="视频画质">${qualityOptions}</select>
         <button class="download-button" type="button" data-download-mode="video">
-          <i data-lucide="download"></i>
-          下载视频
+          <i data-lucide="download"></i>下载视频
         </button>
       </div>
+      ${pageSelector}
+      <div class="spec-grid" id="quality-specs"></div>
     `;
   }
   if (images.length) {
+    const tiles = images
+      .map(
+        (image, index) => `
+          <label class="image-tile" title="选择第 ${index + 1} 张图片">
+            <input type="checkbox" data-image-index="${index}" checked aria-label="选择第 ${index + 1} 张图片">
+            <span class="image-placeholder"><i data-lucide="image"></i></span>
+            ${image.proxy_url ? `<img src="${escapeHtml(image.proxy_url)}" alt="">` : ""}
+            <span class="image-number">${index + 1}</span>
+            ${image.role === "article_cover" ? '<span class="image-role">封面</span>' : ""}
+          </label>`,
+      )
+      .join("");
     options += `
-      <div class="download-row">
-        <div class="option-icon images"><i data-lucide="images"></i></div>
-        <div class="option-copy">
-          <strong>图集</strong>
-          <span>共 ${images.length} 张原图</span>
+      <div class="image-selection-head">
+        <div class="option-copy"><strong>图片</strong><span id="image-selection-summary">已选 ${images.length} / ${images.length} 张</span></div>
+        <div class="image-selection-actions">
+          <button type="button" class="text-button" data-image-select="all">全选</button>
+          <button type="button" class="text-button" data-image-select="none">全不选</button>
         </div>
-        <button class="download-button images" type="button" data-download-mode="images">
-          <i data-lucide="images"></i>
-          保存全部图片
-        </button>
       </div>
+      <div class="image-grid">${tiles}</div>
+      <button class="download-button images" type="button" data-download-mode="images">
+        <i data-lucide="images"></i>保存所选 ${images.length} 张
+      </button>
     `;
   }
 
   elements.resultCard.innerHTML = `
+    ${batchTabs}
     <article class="result-card">
       <div class="result-main">
         <div class="cover-wrap">
           ${thumbnail}
           <div class="cover-fallback"><i data-lucide="image"></i></div>
-          <span class="source-badge">
-            <i data-lucide="${result.platform === "douyin" ? "music-2" : "tv-minimal-play"}"></i>
-            ${escapeHtml(platform)}
-          </span>
+          <span class="source-badge"><i data-lucide="${result.platform === "douyin" ? "music-2" : "tv-minimal-play"}"></i>${escapeHtml(platform)}</span>
         </div>
         <div class="result-info">
           <div class="result-meta">
@@ -237,55 +488,42 @@ function renderResult(result) {
     </article>
   `;
   elements.resultSection.hidden = false;
-  const thumbnailImage = elements.resultCard.querySelector(".cover-wrap img");
-  if (thumbnailImage) {
-    const removeBrokenThumbnail = () => thumbnailImage.remove();
-    thumbnailImage.addEventListener("error", removeBrokenThumbnail);
-    if (thumbnailImage.complete && thumbnailImage.naturalWidth === 0) {
-      removeBrokenThumbnail();
-    }
-  }
+
+  elements.resultCard.querySelectorAll("img").forEach((image) => {
+    const removeBroken = () => image.remove();
+    image.addEventListener("error", removeBroken);
+    if (image.complete && image.naturalWidth === 0) removeBroken();
+  });
   elements.resultCard.querySelectorAll("[data-download-mode]").forEach((button) => {
     button.addEventListener("click", () => startDownload(button.dataset.downloadMode, button));
   });
+  elements.resultCard.querySelectorAll("[data-image-index]").forEach((input) => {
+    input.addEventListener("change", updateImageSelectionSummary);
+  });
+  elements.resultCard.querySelectorAll("[data-image-select]").forEach((button) => {
+    button.addEventListener("click", () => setAllImages(button.dataset.imageSelect === "all"));
+  });
+  elements.resultCard.querySelectorAll("[data-batch-index]").forEach((button) => {
+    button.addEventListener("click", () => renderResult(state.batchResults[Number(button.dataset.batchIndex)], true));
+  });
+  const qualitySelect = elements.resultCard.querySelector("#quality-select");
+  const specs = elements.resultCard.querySelector("#quality-specs");
+  const updateSpecs = () => {
+    const qualities = video?.qualities || [];
+    const selected = qualities.find((item) => String(item.value) === qualitySelect?.value) || qualities[0];
+    const resolved = [selected?.width && selected?.height ? `${selected.width}×${selected.height}` : "", ...qualityMeta(selected)];
+    specs.innerHTML = resolved.filter(Boolean).map((value) => `<span class="spec-chip">${escapeHtml(value)}</span>`).join("");
+  };
+  qualitySelect?.addEventListener("change", updateSpecs);
+  updateSpecs();
+  updateImageSelectionSummary();
   icons();
-}
-
-async function parseLink(event) {
-  event.preventDefault();
-  if (state.parsing || state.exited) return;
-  const text = elements.input.value.trim();
-  showMessage("");
-  if (!text) {
-    showMessage("请先粘贴抖音或哔哩哔哩的分享链接。");
-    elements.input.focus();
-    return;
-  }
-  state.parsing = true;
-  setParsing(true);
-  elements.resultSection.hidden = true;
-  try {
-    const result = await requestJson("/api/parse", {
-      method: "POST",
-      body: JSON.stringify({ text }),
-    });
-    renderResult(result);
-  } catch (error) {
-    showMessage(error.message);
-  } finally {
-    state.parsing = false;
-    setParsing(false);
-    icons();
-  }
 }
 
 async function pasteFromClipboard() {
   try {
     const text = await navigator.clipboard.readText();
-    if (!text) {
-      showToast("剪贴板里没有文字");
-      return;
-    }
+    if (!text) return showToast("剪贴板里没有文字");
     elements.input.value = text;
     elements.input.focus();
   } catch {
@@ -294,53 +532,32 @@ async function pasteFromClipboard() {
 }
 
 async function chooseFolder() {
+  const previous = elements.chooseFolder.innerHTML;
   elements.chooseFolder.disabled = true;
+  elements.chooseFolder.innerHTML = '<i data-lucide="loader-circle" class="spin"></i> 选择中';
+  icons();
   try {
     const data = await requestJson("/api/choose-folder", {
       method: "POST",
       body: JSON.stringify({ initial: elements.saveDir.value }),
+      timeoutMs: 125000,
     });
     if (!data.cancelled && data.path) {
       elements.saveDir.value = data.path;
+      state.settings.save_dir = data.path;
     }
   } catch (error) {
-    showToast(error.message);
+    showToast(error.message || "文件夹选择失败，可以直接输入保存路径");
   } finally {
     elements.chooseFolder.disabled = false;
+    elements.chooseFolder.innerHTML = previous;
+    icons();
   }
 }
 
-async function quitApplication() {
-  if (state.exited) return;
-  elements.quitButton.disabled = true;
-  try {
-    try {
-      await requestJson("/api/quit", { method: "POST", body: JSON.stringify({ force: false }) });
-    } catch (error) {
-      if (error.status !== 409) throw error;
-      const confirmed = window.confirm(`${error.message}\n\n确定仍要退出吗？`);
-      if (!confirmed) {
-        elements.quitButton.disabled = false;
-        return;
-      }
-      await requestJson("/api/quit", { method: "POST", body: JSON.stringify({ force: true }) });
-    }
-    state.exited = true;
-    stopPolling();
-    setRuntimeStatus("已退出", true);
-    elements.parseButton.disabled = true;
-    elements.pasteButton.disabled = true;
-    elements.chooseFolder.disabled = true;
-    elements.resultCard.querySelectorAll("[data-download-mode]").forEach((button) => {
-      button.disabled = true;
-    });
-    showToast("程序已退出，现在可以关闭此页面");
-    elements.quitButton.innerHTML = '<i data-lucide="power"></i> 已退出';
-    icons();
-  } catch (error) {
-    elements.quitButton.disabled = false;
-    showToast(error.status === 409 ? error.message : "退出失败，请稍后重试。");
-  }
+function broadcastJobsChanged() {
+  const channel = state.broadcast;
+  channel?.postMessage({ type: "jobs-changed" });
 }
 
 async function startDownload(mode, button) {
@@ -351,110 +568,278 @@ async function startDownload(mode, button) {
     elements.saveDir.focus();
     return;
   }
+  const imageIndices = mode === "images" ? selectedImageIndices() : undefined;
+  if (mode === "images" && !imageIndices.length) return showToast("请至少选择一张图片");
   state.busyDownload = true;
   const previous = button.innerHTML;
   button.disabled = true;
+  button.setAttribute("aria-busy", "true");
   button.innerHTML = '<i data-lucide="loader-circle" class="spin"></i> 正在加入';
   icons();
   try {
-    const quality = elements.resultCard.querySelector("#quality-select")?.value || "best";
+    if (state.settings.notifications && "Notification" in window && Notification.permission === "default") {
+      Notification.requestPermission().catch(() => {});
+    }
     const job = await requestJson("/api/download", {
       method: "POST",
       body: JSON.stringify({
         result_id: state.result.result_id,
         mode,
-        quality,
+        quality: elements.resultCard.querySelector("#quality-select")?.value || "best",
+        page: Number(elements.resultCard.querySelector("#page-select")?.value || 1),
         save_dir: saveDir,
+        image_indices: imageIndices,
       }),
     });
     state.jobs.set(job.id, job);
-    renderJobs();
-    showToast("已加入下载队列");
+    state.lastSnapshotAt = 0;
+    broadcastJobsChanged();
+    await refreshJobs(true);
     startPolling();
+    showToast("已加入下载队列");
+    button.innerHTML = '<i data-lucide="check"></i> 已加入队列';
+    window.setTimeout(() => {
+      if (button.isConnected) {
+        button.disabled = false;
+        button.removeAttribute("aria-busy");
+        button.innerHTML = previous;
+        icons();
+      }
+    }, 1800);
+    if (window.matchMedia("(max-width: 900px)").matches) {
+      document.querySelector(".queue-panel")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
   } catch (error) {
+    button.disabled = false;
+    button.removeAttribute("aria-busy");
+    button.innerHTML = previous;
     showToast(error.message);
+    icons();
   } finally {
     state.busyDownload = false;
-    button.disabled = false;
-    button.innerHTML = previous;
-    icons();
   }
 }
 
 function jobIcon(job) {
   if (job.status === "completed") return "check";
-  if (job.status === "failed") return "circle-alert";
+  if (job.status === "failed" || job.status === "interrupted") return "circle-alert";
+  if (job.status === "cancelled") return "ban";
   if (job.status === "queued") return "clock-3";
+  if (job.status === "cancelling") return "loader-circle";
   if (job.mode === "images") return "images";
   return "arrow-down";
+}
+
+function jobActionButton(action, label, icon, extraClass = "") {
+  return `<button type="button" class="job-action ${extraClass}" data-job-action="${action}"><i data-lucide="${icon}"></i>${label}</button>`;
 }
 
 function renderJob(job) {
   const percent = Math.max(0, Math.min(Number(job.percent) || 0, 100));
   let detail = "";
-  if (job.status === "running") {
+  if (job.status === "running" || job.status === "cancelling") {
     const parts = [];
     if (job.speed) parts.push(formatSpeed(job.speed));
     if (job.eta !== null && job.eta !== undefined) parts.push(formatEta(job.eta));
     if (job.total) parts.push(`共 ${formatBytes(job.total)}`);
+    if (job.mode === "images" && job.total_items) {
+      parts.push(`${job.downloaded_items || 0}/${job.total_items} 张`);
+    }
     detail = parts.join(" · ");
-  } else if (job.status === "completed") {
-    detail = job.output_path || "";
-  } else if (job.status === "failed") {
-    detail = `<span class="job-error">${escapeHtml(job.error || "下载失败")}</span>`;
+  } else if (job.status === "queued" && job.queue_position) {
+    detail = `队列第 ${job.queue_position} 位`;
   }
+  const actions = [];
+  if (["queued", "running"].includes(job.status)) actions.push(jobActionButton("cancel", "取消", "x"));
+  if (["failed", "cancelled", "interrupted"].includes(job.status)) actions.push(jobActionButton("retry", "重试", "rotate-ccw"));
+  if (job.output_path && job.status !== "queued") actions.push(jobActionButton("open-folder", "打开文件夹", "folder-open"));
+  if (job.output_path && ["completed", "failed", "cancelled"].includes(job.status)) actions.push(jobActionButton("copy-path", "复制路径", "copy"));
+  if (!isActiveJob(job)) actions.push(jobActionButton("remove", "移除", "trash-2", "danger"));
+  const errorDetail = job.error_detail
+    ? `<details class="job-error-detail"><summary>技术详情</summary><pre>${escapeHtml(job.error_detail)}</pre></details>`
+    : "";
+  const code = job.error_code ? `<span class="error-code">${escapeHtml(job.error_code)}</span>` : "";
   return `
-    <article class="job-item ${escapeHtml(job.status)} ${escapeHtml(job.mode)}">
+    <article class="job-item ${escapeHtml(job.status)} ${escapeHtml(job.mode)}" data-job-id="${escapeHtml(job.id)}" data-status="${escapeHtml(job.status)}">
       <div class="job-top">
-        <div class="job-icon ${escapeHtml(job.status)} ${escapeHtml(job.mode)}">
-          <i data-lucide="${jobIcon(job)}"></i>
-        </div>
+        <div class="job-icon ${escapeHtml(job.status)} ${escapeHtml(job.mode)}"><i data-lucide="${jobIcon(job)}"></i></div>
         <div class="job-copy">
           <p class="job-title">${escapeHtml(job.title)}</p>
-          <div class="job-stage">${escapeHtml(job.stage)}</div>
+          <div class="job-status-line"><span class="job-stage">${escapeHtml(job.stage)}</span>${code}</div>
         </div>
         <span class="job-percent">${Math.round(percent)}%</span>
       </div>
-      <div class="progress-track">
-        <div class="progress-bar" style="width: ${percent}%"></div>
-      </div>
-      ${detail ? `<div class="job-detail">${detail.startsWith("<span") ? detail : escapeHtml(detail)}</div>` : ""}
-    </article>
-  `;
+      <div class="progress-track" role="progressbar" aria-label="${escapeHtml(job.title)}下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(percent)}"><div class="progress-bar" style="width:${percent}%"></div></div>
+      ${job.error ? `<div class="job-detail job-error">${escapeHtml(job.error)}</div>` : detail ? `<div class="job-detail">${escapeHtml(detail)}</div>` : ""}
+      ${errorDetail}
+      ${job.status === "completed" && job.output_path ? `<div class="job-detail-path">${escapeHtml(job.output_path)}</div>` : ""}
+      ${actions.length ? `<div class="job-actions">${actions.join("")}</div>` : ""}
+    </article>`;
+}
+
+function matchesFilter(job) {
+  if (state.filter === "active") return isActiveJob(job);
+  if (state.filter === "completed") return job.status === "completed";
+  if (state.filter === "failed") return ["failed", "cancelled", "interrupted"].includes(job.status);
+  return true;
+}
+
+function jobHash(job) {
+  return JSON.stringify([
+    job.status, job.stage, job.percent, job.speed, job.eta, job.total, job.error,
+    job.error_code, job.error_detail, job.output_path, job.downloaded_items,
+    job.total_items, job.queue_position,
+  ]);
 }
 
 function renderJobs() {
-  const jobs = [...state.jobs.values()].sort((a, b) => b.created_at - a.created_at);
-  elements.queueCount.textContent = String(jobs.length);
-  elements.queueEmpty.hidden = jobs.length > 0;
-  elements.jobList.innerHTML = jobs.map(renderJob).join("");
-  icons();
+  const all = [...state.jobs.values()].sort((a, b) => {
+    const activeDelta = Number(isActiveJob(b)) - Number(isActiveJob(a));
+    return activeDelta || Number(b.created_at) - Number(a.created_at);
+  });
+  const visible = all.filter(matchesFilter);
+  const visibleIds = new Set(visible.map((job) => job.id));
+  let changed = false;
+  for (const [jobId, node] of state.jobNodes) {
+    if (!visibleIds.has(jobId)) {
+      node.remove();
+      state.jobNodes.delete(jobId);
+      state.jobHashes.delete(jobId);
+    }
+  }
+  for (const job of visible) {
+    const hash = jobHash(job);
+    let node = state.jobNodes.get(job.id);
+    if (!node || state.jobHashes.get(job.id) !== hash) {
+      const template = document.createElement("template");
+      template.innerHTML = renderJob(job).trim();
+      const next = template.content.firstElementChild;
+      if (node) node.replaceWith(next);
+      node = next;
+      state.jobNodes.set(job.id, node);
+      state.jobHashes.set(job.id, hash);
+      changed = true;
+    }
+    elements.jobList.append(node);
+  }
+  elements.queueCount.textContent = String(state.jobsTotal);
+  elements.queueCount.title = `共 ${state.jobsTotal} 个任务，${state.activeCount} 个进行中`;
+  const noVisible = visible.length === 0;
+  elements.queueEmpty.hidden = !noVisible;
+  if (noVisible) {
+    const filtered = state.jobsTotal > 0;
+    elements.queueEmpty.innerHTML = filtered
+      ? '<div class="empty-icon"><i data-lucide="list-filter"></i></div><p>当前筛选没有任务</p><span>切换上方筛选查看其他任务。</span>'
+      : '<div class="empty-icon"><i data-lucide="inbox"></i></div><p>还没有下载任务</p><span>解析链接后，选择画质或图片即可开始。</span>';
+    changed = true;
+  }
+  if (changed) icons();
+  document.body.classList.toggle("has-active-job", state.activeCount > 0);
+  updateMobileProgress(all);
 }
 
-async function refreshJobs() {
+function updateMobileProgress(jobs) {
+  const active = jobs.find((job) => ["running", "cancelling"].includes(job.status)) || jobs.find((job) => job.status === "queued");
+  const show = Boolean(active) && window.matchMedia("(max-width: 900px)").matches && !state.exited;
+  elements.mobileProgress.hidden = !show;
+  if (!active) return;
+  const percent = Math.max(0, Math.min(Number(active.percent) || 0, 100));
+  elements.mobileProgressTitle.textContent = active.title;
+  elements.mobileProgressStage.textContent = active.stage;
+  elements.mobileProgressPercent.textContent = `${Math.round(percent)}%`;
+  elements.mobileProgressBar.style.width = `${percent}%`;
+}
+
+async function copyText(value) {
+  try {
+    await navigator.clipboard.writeText(value);
+    showToast("已复制路径");
+  } catch {
+    showToast("剪贴板不可用，请手动复制");
+  }
+}
+
+async function handleJobAction(jobId, action, button) {
+  const job = state.jobs.get(jobId);
+  if (!job) return;
+  if (action === "copy-path") {
+    await copyText(job.output_path || "");
+    return;
+  }
+  button.disabled = true;
+  try {
+    if (action === "cancel") {
+      const updated = await requestJson(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { method: "POST", body: "{}" });
+      state.jobs.set(jobId, updated);
+      showToast("正在取消任务");
+    } else if (action === "retry") {
+      const created = await requestJson(`/api/jobs/${encodeURIComponent(jobId)}/retry`, { method: "POST", body: "{}" });
+      state.jobs.set(created.id, created);
+      state.jobsTotal += 1;
+      showToast("已创建重试任务");
+    } else if (action === "remove") {
+      await requestJson(`/api/jobs/${encodeURIComponent(jobId)}/remove`, { method: "POST", body: "{}" });
+      state.jobs.delete(jobId);
+      state.jobsTotal = Math.max(0, state.jobsTotal - 1);
+      showToast("任务已移除");
+    } else if (action === "open-folder") {
+      await requestJson(`/api/jobs/${encodeURIComponent(jobId)}/open-folder`, { method: "POST", body: "{}" });
+    }
+    state.lastSnapshotAt = 0;
+    broadcastJobsChanged();
+    await refreshJobs(true);
+    if (["retry", "cancel"].includes(action)) startPolling();
+  } catch (error) {
+    showToast(error.message);
+    button.disabled = false;
+  }
+}
+
+function notifyJobFinished(job) {
+  if (state.settings.notifications === false || !("Notification" in window) || Notification.permission !== "granted") return;
+  const title = job.status === "completed" ? "净取下载完成" : "净取下载失败";
+  try {
+    new Notification(title, { body: job.title, tag: `clipfetch-${job.id}` });
+  } catch {
+    // Browser notifications are best-effort.
+  }
+}
+
+async function refreshJobs(forceFull = false) {
   if (state.pollInFlight || state.exited) return;
   state.pollInFlight = true;
   let active = false;
   try {
-    const jobs = await requestJson("/api/jobs");
+    const query = forceFull || !state.lastSnapshotAt ? "?since=0&limit=200" : `?since=${encodeURIComponent(state.lastSnapshotAt)}&limit=200`;
+    const snapshot = await requestJson(`/api/jobs${query}`, { timeoutMs: 8000 });
     if (state.exited) return;
-    state.jobs = new Map(jobs.map((job) => [job.id, job]));
-    renderJobs();
-    state.pollFailures = 0;
-    setRuntimeStatus("本机运行", false);
-    active = jobs.some(isActiveJob);
-    if (!active) {
-      stopPolling();
-      return;
+    if (forceFull || !state.lastSnapshotAt) state.jobs.clear();
+    for (const job of snapshot.jobs || []) {
+      const oldStatus = state.previousStatuses.get(job.id);
+      state.jobs.set(job.id, job);
+      if (oldStatus && isActiveJob({ status: oldStatus }) && !isActiveJob(job)) {
+        notifyJobFinished(job);
+        if (job.status === "completed" && state.settings.auto_open && job.output_path) {
+          requestJson(`/api/jobs/${encodeURIComponent(job.id)}/open-folder`, { method: "POST", body: "{}" }).catch(() => {});
+        }
+      }
+      state.previousStatuses.set(job.id, job.status);
     }
+    state.jobsTotal = snapshot.total;
+    state.activeCount = snapshot.active;
+    state.lastSnapshotAt = snapshot.server_time;
+    state.pollFailures = 0;
+    renderJobs();
+    setRuntimeStatus("本机运行", false);
+    active = state.activeCount > 0;
+    if (!active) stopPolling();
   } catch {
-    if (state.exited) return;
     state.pollFailures += 1;
     setRuntimeStatus("连接中断，正在重试…", true);
   } finally {
     state.pollInFlight = false;
   }
-  if (state.polling) {
+  if (state.polling && active) {
     const delay = state.pollFailures
       ? Math.min(POLL_MAX_BACKOFF_MS, POLL_INTERVAL_MS * 2 ** Math.min(state.pollFailures - 1, 3))
       : POLL_INTERVAL_MS;
@@ -464,16 +849,14 @@ async function refreshJobs() {
 
 function scheduleNextPoll(delay) {
   if (!state.polling || state.exited) return;
-  if (state.pollTimer) {
-    window.clearTimeout(state.pollTimer);
-  }
+  window.clearTimeout(state.pollTimer);
   if (document.hidden) {
     state.pollTimer = null;
     return;
   }
   state.pollTimer = window.setTimeout(() => {
     state.pollTimer = null;
-    refreshJobs();
+    refreshJobs(false);
   }, delay);
 }
 
@@ -481,40 +864,194 @@ function startPolling() {
   if (state.polling || state.exited) return;
   state.polling = true;
   state.pollFailures = 0;
-  if (!document.hidden) {
-    refreshJobs();
-  }
+  if (!document.hidden) refreshJobs(false);
 }
 
 function stopPolling() {
   state.polling = false;
-  if (state.pollTimer) {
-    window.clearTimeout(state.pollTimer);
-    state.pollTimer = null;
+  window.clearTimeout(state.pollTimer);
+  state.pollTimer = null;
+}
+
+function markExited() {
+  state.exited = true;
+  stopPolling();
+  setRuntimeStatus("已退出", true);
+  elements.parseButton.disabled = true;
+  elements.pasteButton.disabled = true;
+  elements.chooseFolder.disabled = true;
+  elements.settingsButton.disabled = true;
+  elements.diagnosticsButton.disabled = true;
+  elements.resultCard.querySelectorAll("button, input, select").forEach((control) => {
+    control.disabled = true;
+  });
+  elements.quitButton.innerHTML = '<i data-lucide="power"></i> 已退出';
+  showToast("程序已退出，现在可以关闭此页面", 5000);
+  icons();
+}
+
+async function quitApplication() {
+  if (state.exited) return;
+  elements.quitButton.disabled = true;
+  try {
+    await requestJson("/api/quit", { method: "POST", body: JSON.stringify({}) });
+    markExited();
+  } catch (error) {
+    elements.quitButton.disabled = false;
+    if (error.status === 409 && error.code === "active_jobs") {
+      elements.quitDialogCopy.textContent = error.message;
+      elements.quitDialog.showModal();
+    } else {
+      showToast(error.message || "退出失败，请稍后重试");
+    }
   }
+}
+
+async function finishQuit(mode) {
+  elements.quitDialog.querySelectorAll("button").forEach((button) => {
+    button.disabled = true;
+  });
+  try {
+    await requestJson("/api/quit", {
+      method: "POST",
+      body: JSON.stringify({ mode }),
+      timeoutMs: 15000,
+    });
+    elements.quitDialog.close();
+    markExited();
+  } catch (error) {
+    showToast(error.message);
+    elements.quitDialog.querySelectorAll("button").forEach((button) => {
+      button.disabled = false;
+    });
+  }
+}
+
+async function openDiagnostics() {
+  elements.diagnosticsContent.textContent = "正在读取…";
+  elements.diagnosticsDialog.showModal();
+  try {
+    const data = await requestJson("/api/diagnostics");
+    state.diagnostics = data;
+    elements.diagnosticsContent.textContent = JSON.stringify(data, null, 2);
+  } catch (error) {
+    elements.diagnosticsContent.textContent = `读取失败：${error.message}`;
+  }
+  icons();
+}
+
+async function copyDiagnostics() {
+  if (!state.diagnostics) return showToast("诊断信息尚未加载完成");
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(state.diagnostics, null, 2));
+    showToast("诊断信息已复制");
+  } catch {
+    showToast("剪贴板不可用");
+  }
+}
+
+async function downloadDiagnosticsLog() {
+  try {
+    const response = await fetch("/api/diagnostics/log", {
+      headers: { "X-ClipFetch-Token": token },
+    });
+    if (!response.ok) throw new Error("日志导出失败");
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "clipfetch-diagnostics.log";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    showToast("诊断日志已导出");
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
+async function checkForUpdates() {
+  const original = elements.updateCheck.innerHTML;
+  elements.updateCheck.disabled = true;
+  elements.updateCheck.innerHTML = '<i data-lucide="loader-circle" class="spin"></i> 正在检查';
+  icons();
+  try {
+    const data = await requestJson("/api/update-check", { timeoutMs: 12000 });
+    if (data.update_available) {
+      showToast(`发现新版本 ${data.latest}，正在打开 Release 页面`, 4000);
+      window.open(data.url, "_blank", "noopener,noreferrer");
+    } else {
+      showToast(`当前已是最新版本 ${data.current}`);
+    }
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    elements.updateCheck.disabled = false;
+    elements.updateCheck.innerHTML = original;
+    icons();
+  }
+}
+
+function setupBroadcast() {
+  if (!("BroadcastChannel" in window)) return;
+  state.broadcast = new BroadcastChannel("clipfetch-local");
+  state.broadcast.addEventListener("message", (event) => {
+    if (event.data?.type !== "jobs-changed" || state.exited) return;
+    state.jobs.clear();
+    state.lastSnapshotAt = 0;
+    refreshJobs(true).then(() => {
+      if (state.activeCount > 0) startPolling();
+    });
+  });
 }
 
 elements.form.addEventListener("submit", parseLink);
 elements.pasteButton.addEventListener("click", pasteFromClipboard);
+elements.parseCancel.addEventListener("click", cancelParsing);
 elements.chooseFolder.addEventListener("click", chooseFolder);
 elements.quitButton.addEventListener("click", quitApplication);
+elements.settingsButton.addEventListener("click", openSettings);
+elements.settingsForm.addEventListener("submit", saveSettings);
+elements.settingsCancel.addEventListener("click", () => elements.settingsDialog.close());
+elements.diagnosticsButton.addEventListener("click", openDiagnostics);
+elements.diagnosticsClose.addEventListener("click", () => elements.diagnosticsDialog.close());
+elements.diagnosticsCopy.addEventListener("click", copyDiagnostics);
+elements.diagnosticsLog.addEventListener("click", downloadDiagnosticsLog);
+elements.updateCheck.addEventListener("click", checkForUpdates);
+elements.quitBack.addEventListener("click", () => elements.quitDialog.close());
+elements.quitDialog.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-quit-mode]");
+  if (button) finishQuit(button.dataset.quitMode);
+});
+elements.jobList.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-job-action]");
+  const jobElement = event.target.closest("[data-job-id]");
+  if (button && jobElement) handleJobAction(jobElement.dataset.jobId, button.dataset.jobAction, button);
+});
+document.querySelectorAll("[data-job-filter]").forEach((button) => {
+  button.addEventListener("click", () => {
+    state.filter = button.dataset.jobFilter;
+    document.querySelectorAll("[data-job-filter]").forEach((item) => item.classList.toggle("active", item === button));
+    renderJobs();
+  });
+});
 elements.input.addEventListener("keydown", (event) => {
-  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
-    elements.form.requestSubmit();
-  }
+  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") elements.form.requestSubmit();
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
-    if (state.pollTimer) {
-      window.clearTimeout(state.pollTimer);
-      state.pollTimer = null;
-    }
+    window.clearTimeout(state.pollTimer);
+    state.pollTimer = null;
     return;
   }
-  if (state.polling && !state.exited && !state.pollInFlight) {
-    refreshJobs();
-  }
+  if (state.polling && !state.exited && !state.pollInFlight) refreshJobs(false);
 });
+window.addEventListener("resize", () => updateMobileProgress([...state.jobs.values()]));
 
+setupBroadcast();
 icons();
-startPolling();
+loadSettings();
+refreshJobs(true).then(() => {
+  if (state.activeCount > 0) startPolling();
+});

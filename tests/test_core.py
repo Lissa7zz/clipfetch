@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
 
-from app.downloads import safe_filename
+_TEST_STATE_DIR = tempfile.TemporaryDirectory()
+os.environ.setdefault("CLIPFETCH_DATA_DIR", _TEST_STATE_DIR.name)
+
+from app.downloads import normalize_save_dir, safe_filename
 from app.extractors import (
     _pick_bili_images,
     _strip_douyin_watermark_endpoint,
@@ -85,8 +89,13 @@ class FilenameTests(unittest.TestCase):
     def test_limits_length(self):
         self.assertLessEqual(len(safe_filename("a" * 200, limit=20)), 20)
 
-    def test_save_dir_can_be_created_in_temp(self):
+    def test_save_dir_is_normalized_and_quoted_path_is_accepted(self):
         with tempfile.TemporaryDirectory() as temp:
-            target = Path(temp) / "新目录"
-            target.mkdir()
+            target = Path(temp) / "新 目录"
+            normalized = normalize_save_dir(f'"{target}"')
+            self.assertEqual(normalized, target.resolve())
             self.assertTrue(target.is_dir())
+
+    def test_relative_save_dir_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "绝对路径"):
+            normalize_save_dir("relative-output")

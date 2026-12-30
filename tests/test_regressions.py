@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import patch
+
+_TEST_STATE_DIR = tempfile.TemporaryDirectory()
+os.environ.setdefault("CLIPFETCH_DATA_DIR", _TEST_STATE_DIR.name)
 
 from app import downloads, server
 from app.downloads import (
@@ -20,7 +25,6 @@ from app.extractors import (
     _extract_with_ytdlp,
     extract_first_url,
 )
-
 
 JPEG_BODY = b"\xff\xd8\xff\xe0" + b"0" * 256
 PNG_BODY = b"\x89PNG\r\n\x1a\n" + b"0" * 256
@@ -127,7 +131,7 @@ class BilibiliFallbackTests(unittest.TestCase):
 
 
 class FakeYDL:
-    seen_options: list[dict] = []
+    seen_options: ClassVar[list[dict]] = []
 
     def __init__(self, options):
         self.options = options
@@ -289,6 +293,7 @@ class MediaDownloadTests(unittest.TestCase):
 class ServerGuardTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        server.app.config["API_TOKEN"] = ""
         cls.client = server.app.test_client()
 
     def setUp(self):
