@@ -8,11 +8,11 @@
 # 📥 ClipFetch · 净取
 
 &nbsp;&nbsp;&nbsp;&nbsp;ClipFetch（中文名：**净取**）是一个在 Windows 本机运行的抖音与哔哩哔哩
-公开内容下载工具。粘贴分享文案或链接，查看识别到的视频和图集，选择可用清晰度后，
-即可保存到自己指定的目录。
+公开内容下载工具。可以粘贴一条或最多 20 条分享链接，查看实际可用清晰度、分 P 与图片，
+选择需要的媒体后保存到自己的目录。
 
-&nbsp;&nbsp;&nbsp;&nbsp;操作页面在浏览器中打开，解析和下载逻辑运行在本机进程中，服务只监听
-`127.0.0.1`。软件不会把媒体文件上传到第三方服务。
+&nbsp;&nbsp;&nbsp;&nbsp;操作页面在默认浏览器打开，解析和下载由只监听 `127.0.0.1` 的 Waitress
+进程执行。页面支持手机宽度，但不是远程或局域网服务，也不会把媒体上传到第三方服务器。
 
 ## 🖼️界面演示
 
@@ -25,31 +25,45 @@
 最新版本提供完整的 Windows x64 便携包：
 
 - `净取.exe` 主程序
-- 内置解析依赖与 FFmpeg
-- 支持桌面与手机宽度的本地界面
-- 中文使用说明
+- 内置 yt-dlp、FFmpeg、Flask、Waitress、Pillow 与托盘支持
+- `SHA256SUMS.txt` 和 ZIP 的独立 SHA-256 文件
+- MIT 许可证、中文使用说明和第三方组件声明
 
 [下载最新 Windows 版本](https://github.com/Lissa7zz/clipfetch/releases/latest)
 
 支持 Windows 10 和 Windows 11 x64。请完整解压压缩包，保留与 `净取.exe` 同级的
 `_internal` 文件夹，然后双击 `净取.exe`。便携版不需要另外安装 Python 或 FFmpeg。
 
+当前可执行文件没有代码签名，Windows SmartScreen 可能显示“未知发布者”。运行前请用
+Release 中的 SHA-256 校验 ZIP，再选择“更多信息 → 仍要运行”。
+
 ## ✨功能
 
-- 从完整的抖音、哔哩哔哩分享文案中提取链接
-- 自动展开 `v.douyin.com` 和 `b23.tv` 短链接
-- 保存抖音公开视频，优先请求普通播放流
-- 保存抖音公开图集
-- 下载哔哩哔哩公开视频，并显示当前可用的分辨率
-- 使用流复制合并 B 站音视频，不重新编码画面和声音
-- 保存 B 站动态图片和图文作品封面
-- 显示下载进度、实时速度和预计剩余时间
-- 支持自定义保存目录并自动清理非法文件名
-- 只在本机运行的 Flask 服务，支持一键退出后台程序
+- 提取并严格校验具体的抖音、哔哩哔哩作品链接
+- 展开 `v.douyin.com`、`b23.tv` 短链接，不再从任意页面 HTML 抓取第一个作品
+- 保存抖音公开视频的普通播放流
+- 抖音图集缩略图预览、多选和单张/部分下载
+- B 站视频展示真实分辨率、编码、FPS、预计大小与音轨信息
+- 支持 B 站多 P 选择
+- 4K 仅提供 HEVC/AV1 时不会静默降成 1080P H.264
+- 解析后复用 B 站媒体地址，下载阶段不再完整重复提取
+- yt-dlp 被风控时回退到公开 `view`/`playurl` 接口
+- FFmpeg 流复制合并音视频，不重新编码，并在完成后执行解码校验
+- 408/425/429/5xx/连接中断自动退避重试，并通过 HTTP Range 续传
+- Pillow 深校验图片、FFmpeg 深校验视频，伪装 MIME、截断和空文件不会标记完成
+- 任务取消、失败重试、移除、打开文件夹、复制路径
+- 任务与设置原子 JSON 持久化；上次中断的任务会标记并支持重试
+- 最多 20 条链接批量解析，并可在多个成功结果之间切换
+- 异步解析阶段、耗时、取消、单飞去重与 3 分钟短缓存
+- 队列筛选、增量轮询、多标签同步和移动端迷你进度条
+- 可选 Netscape `cookies.txt`，只读取用户明确选择的文件，绝不自动读取浏览器 Cookie
+- Windows 单实例锁、系统托盘、服务就绪后再打开浏览器
+- 随机会话令牌、Host/Origin 校验、CSP、图片白名单与逐跳/内网/大小限制
+- 版本诊断、脱敏轮转日志、更新检查与日志一键导出
 
 ## 🚀快速开始
 
-从源码运行时需要 Python 3.10 或更高版本。
+从源码运行时需要 Python 3.11 或更高版本。
 
 ```powershell
 python -m venv .venv
@@ -57,69 +71,89 @@ python -m venv .venv
 .\.venv\Scripts\python.exe run.py
 ```
 
-程序会自动在默认浏览器中打开操作页面。使用 `--no-browser` 可以禁止自动打开：
+本机服务就绪后会自动打开页面。开发时可使用：
 
 ```powershell
 .\.venv\Scripts\python.exe run.py --no-browser
+.\.venv\Scripts\python.exe run.py --no-tray
 ```
 
-默认保存目录为 `下载\净取`，可以在开始下载前在页面中更换。
+默认保存目录为 `下载\净取`，可以在页面、设置对话框或系统文件夹窗口中更换。关闭浏览器
+标签页不会退出后台服务；可以点击“退出程序”、使用托盘菜单，或者再次双击程序回到已有的
+单实例。
 
 ## 🧩工作原理
 
-ClipFetch 不会录屏，也不会逐帧修补画面来擦除水印。程序寻找公开网页或分享页中
-已经提供给浏览器的媒体地址，再直接下载这些地址返回的数据。
+ClipFetch 不会录屏、不会逐像素擦除水印，也不会绕过 DRM。程序请求公开网页或分享页
+已经提供的媒体地址，再下载服务器返回的数据。
 
-- 抖音分享页会在 `_ROUTER_DATA` 中返回作品元数据、图片地址和播放地址。平台提供
-  普通播放地址时，程序优先请求普通播放流，而不是 `playwm` 水印播放变体。
-- B 站视频信息通过 yt-dlp 获取。高清画面和声音通常以独立 DASH 流存在，程序
-  分别下载后交由 FFmpeg 合并到 MP4，不重新编码。
-- B 站动态图片与图文封面通过公开动态数据收集，然后直接下载。
-- 每个下载任务都在本机后台线程中执行，因此页面可以持续刷新进度并保持响应。
+- 抖音分享页中的 `_ROUTER_DATA` 提供作品元数据、图片与播放地址。程序要求作品编号与
+  链接一致，找不到时拒绝使用推荐作品的第一项。
+- B 站优先使用 yt-dlp 解析。遇到 HTTP 412/风控时，使用匿名会话调用公开
+  `view` 与 `playurl` 接口，并为风控、地区、登录、删除等状态返回不同错误码与文案。
+- 独立 DASH 视频/音频流会直接下载并由 FFmpeg 流复制合并；不同质量使用独立临时文件，
+  旧文件不会冒充新画质的成功结果。
+- 图片与直链视频使用随机任务临时文件、Range 续传、文件头识别、真实解码校验与原子重命名。
+- 解析与下载都在请求线程之外运行；直链在分块之间检查取消，FFmpeg 进程也会被终止和清理。
 
-程序不会解锁私密、已删除、地区限制、DRM 保护或必须登录才能访问的内容。平台更新
-服务后，公开接口和解析行为可能需要同步调整。
+私密、已删除、仅好友可见、地区限制、DRM 或必须登录的内容不会被解锁。用户主动选择的
+`cookies.txt` 只用于访问该账号本来已有权限的媒体。平台规则和接口可能随时变化。
 
 ## 🛠️开发
 
-在项目根目录运行单元测试：
+安装固定版本的开发依赖并运行全部检查：
 
 ```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 $env:PYTHONPATH = "."
+.\.venv\Scripts\python.exe -m ruff check app tests run.py
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe tests\e2e_smoke.py
 ```
 
-构建 Windows 便携版：
+构建 Windows 便携版与 ZIP：
 
 ```powershell
 .\build.ps1
 ```
 
-打包结果会写入 `outputs\JingQu-Windows`。构建脚本使用 PyInstaller，并打包
-yt-dlp、Flask、imageio-ffmpeg、页面模板和静态资源。
+构建产物：
+
+- `outputs\ClipFetch-Windows\`
+- `outputs\ClipFetch-Windows-x64.zip`
+- `outputs\ClipFetch-Windows-x64.zip.sha256`
+
+CI 覆盖 Python 3.11–3.14、ruff、浏览器 E2E 和 Windows 打包程序启动冒烟。手动触发的
+**Live Link Matrix** 工作流可输入最多 20 条公开链接，并生成 `live-matrix.json`，记录
+成功、预期失败与意外异常。
 
 主要模块：
 
-- `app/extractors.py`：链接归一化与抖音、B 站元数据解析
-- `app/downloads.py`：任务队列、直链下载、图集保存与 FFmpeg 合并
-- `app/server.py`：本机 Flask API、图片代理与目录选择
-- `app/static/`、`app/templates/`：响应式本地操作界面
+- `app/extractors.py`：严格链接校验、抖音/B 站解析、API 回退、画质元数据
+- `app/downloads.py`：任务、持久化、取消、重试、校验、图集选择与 FFmpeg 合并
+- `app/server.py`：带令牌的本机 API、异步解析、诊断与安全图片代理
+- `app/state.py` / `app/runtime.py`：原子状态、日志、脱敏和版本信息
+- `run.py`：Waitress 生命周期、单实例、就绪探测、托盘与浏览器失败兜底
+- `app/static/`、`app/templates/`：响应式本地界面
 
 ## 🗺️路线图
 
-- 可选地使用用户主动授权的登录 Cookie，访问该账号本来有权限的画质
-- 一次解析多个链接
-- 支持更多 B 站图文内容格式
-- 下载历史与失败任务重试
+- MSI 安装包与可选 Authenticode 代码签名
+- 仅音频、字幕和封面导出模式
+- 命名模板、深色主题与完整英文界面
+- 更多图文内容格式与持续维护的平台适配器
 
 ## 📚第三方组件
 
-- yt-dlp：B 站公开内容解析与格式选择
-- FFmpeg（通过 imageio-ffmpeg）：无损流复制与封装
-- Flask：本地 HTTP 接口
+- yt-dlp：B 站公开内容解析与可选的账号授权 Cookie
+- FFmpeg（imageio-ffmpeg）：流复制封装与解码校验
+- Flask、Waitress：本机 HTTP 服务
+- Pillow：图片解码校验与托盘图标生成
+- pystray：系统托盘
 - Lucide：界面图标
 
-这些组件仍分别遵循各自的开源许可证。
+FFmpeg 源码、GPL 分发信息和各组件许可证见
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
 
 ## 👤开发者
 
@@ -131,11 +165,11 @@ yt-dlp、Flask、imageio-ffmpeg、页面模板和静态资源。
 
 Copyright (C) 2026 Lissa7zz
 
-本项目基于 [MIT License](LICENSE) 发布，可以在许可证条款允许的范围内复制、修改和
-分发。
+ClipFetch 自身源码基于 [MIT License](LICENSE) 发布。随包提供的第三方程序与组件仍遵循
+各自许可证。
 
-软件按“现状”提供，不附带任何明示或暗示担保。请只下载你有权保存和使用的内容，
-并遵守适用平台规则与著作权要求。
+软件按“现状”提供，不附带任何明示或暗示担保。请只下载你有权保存和使用的内容，并遵守
+适用平台规则与著作权要求。
 
 ---
 

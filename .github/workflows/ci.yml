@@ -10,23 +10,84 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
+      - run: python -m pip install ruff==0.17.8
+      - run: ruff check app tests run.py
 
-      - name: Install dependencies
-        run: python -m pip install -r requirements.txt
-
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
       - name: Run unit tests
         env:
           PYTHONPATH: .
         run: python -m unittest discover -s tests -v
+
+  browser-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m playwright install --with-deps chromium
+      - name: Run local browser smoke test
+        run: python tests/e2e_smoke.py
+
+  windows-build:
+    runs-on: windows-latest
+    needs: [lint, test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -r requirements-dev.txt
+      - name: Build portable Windows package
+        shell: pwsh
+        run: |
+          $python = (python -c "import sys; print(sys.executable)").Trim()
+          .\build.ps1 -PythonExe $python -SkipInstall
+      - name: Smoke-test packaged executable
+        shell: pwsh
+        run: |
+          $env:CLIPFETCH_DATA_DIR = Join-Path $PWD "work\packaged-state"
+          $env:CLIPFETCH_DISABLE_TRAY = "1"
+          $exe = (Resolve-Path "outputs\ClipFetch-Windows\净取.exe").Path
+          Start-Process -FilePath $exe -ArgumentList "--no-browser", "--no-tray" -WindowStyle Hidden
+          $instance = Join-Path $env:CLIPFETCH_DATA_DIR "instance.json"
+          for ($i = 0; $i -lt 100 -and -not (Test-Path $instance); $i++) { Start-Sleep -Milliseconds 200 }
+          if (-not (Test-Path $instance)) { throw "Packaged server did not start." }
+          $url = (Get-Content $instance | ConvertFrom-Json).url
+          $ping = Invoke-RestMethod "$url/api/ping" -TimeoutSec 10
+          if (-not $ping.ok) { throw "Packaged server ping failed." }
+          $html = (Invoke-WebRequest "$url/" -UseBasicParsing).Content
+          $token = [regex]::Match($html, 'name="clipfetch-token" content="([^"]+)"').Groups[1].Value
+          if (-not $token) { throw "Session token was not rendered." }
+          Invoke-RestMethod -Method Post -Uri "$url/api/quit" -ContentType "application/json" -Body "{}" -Headers @{"Origin"=$url; "X-ClipFetch-Token"=$token}
+          Get-Process -Name "净取" -ErrorAction SilentlyContinue | Stop-Process -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ClipFetch-Windows-x64
+          path: |
+            outputs/ClipFetch-Windows-x64.zip
+            outputs/ClipFetch-Windows-x64.zip.sha256

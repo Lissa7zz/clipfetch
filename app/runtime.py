@@ -76,4 +76,3 @@ def log_event(level: int, message: str, *args: object) -> None:
     safe_message = sanitize_log_text(message)
     safe_args = tuple(sanitize_log_text(arg) for arg in args)
     logger.log(level, safe_message, *safe_args)
-
