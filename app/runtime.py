@@ -7,7 +7,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 APP_NAME = "ClipFetch"
-VERSION = "1.1.1"
+VERSION = "1.2.0"
 
 _URL_RE = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
 _SECRET_QUERY_RE = re.compile(

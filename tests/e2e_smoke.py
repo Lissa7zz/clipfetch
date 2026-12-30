@@ -29,6 +29,7 @@ def main() -> int:
             **os.environ,
             "CLIPFETCH_DATA_DIR": str(data_dir),
             "CLIPFETCH_DISABLE_TRAY": "1",
+            "CLIPFETCH_DISABLE_SINGLE_INSTANCE": "1",
             "PYTHONPATH": str(ROOT),
         }
         process = subprocess.Popen(
@@ -87,6 +88,8 @@ def main() -> int:
                 )
                 browser = playwright.chromium.launch(headless=True, executable_path=browser_path)
                 page = browser.new_page(viewport={"width": 390, "height": 844})
+                page_errors: list[str] = []
+                page.on("pageerror", lambda error: page_errors.append(str(error)))
                 page.route(
                     "**/api/parse/start",
                     lambda route: route.fulfill(
@@ -111,6 +114,9 @@ def main() -> int:
                 page.locator('[data-image-index="0"]').uncheck()
                 assert page.locator("#image-selection-summary").inner_text() == "已选 2 / 3 张"
                 assert page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth") == 0
+                assert page.locator("#mobile-primary-action").is_visible()
+                assert not page_errors
+                page.locator("#more-button").click()
                 page.locator("#quit-button").click()
                 browser.close()
             process.wait(timeout=15)

@@ -13,26 +13,40 @@
     <header class="topbar">
       <div class="topbar-inner">
         <a class="brand" href="/" aria-label="净取首页">
-          <span class="brand-mark"><i data-lucide="arrow-down-to-line"></i></span>
-          <span>净取</span>
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" focusable="false">
+              <path d="M7 8.5c4.2 0 7.2 1.8 9 5.2 1.8-3.4 4.8-5.2 9-5.2-1.7 6.2-5.3 10.3-9 12.5-3.7-2.2-7.3-6.3-9-12.5Z"/>
+              <path d="M6.5 25.5h19"/>
+            </svg>
+          </span>
+          <span class="brand-copy"><b>净取</b><small>ClipFetch</small></span>
         </a>
         <div class="topbar-actions">
           <div class="topbar-status">
             <span class="status-dot"></span>
-            <span id="runtime-status">本机运行</span>
+            <span id="runtime-status">仅本机 · 已连接</span>
           </div>
-          <button id="diagnostics-button" class="topbar-button" type="button" title="诊断信息">
-            <i data-lucide="stethoscope"></i>
-            诊断
+          <button id="task-center-button" class="topbar-button task-entry" type="button" title="打开任务中心">
+            <i data-lucide="list-checks"></i>
+            <span>任务</span>
+            <b id="top-task-badge" class="top-task-badge">0</b>
           </button>
           <button id="settings-button" class="topbar-button" type="button" title="设置">
             <i data-lucide="settings"></i>
-            设置
+            <span>设置</span>
           </button>
-          <button id="quit-button" class="topbar-button" type="button">
-            <i data-lucide="power"></i>
-            退出程序
-          </button>
+          <div class="more-menu">
+            <button id="more-button" class="topbar-button icon-only" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="更多操作">
+              <i data-lucide="ellipsis"></i>
+            </button>
+            <div id="more-popover" class="more-popover" role="menu" hidden>
+              <button type="button" role="menuitem" id="menu-settings"><i data-lucide="settings"></i><span>设置</span></button>
+              <button type="button" role="menuitem" id="diagnostics-button"><i data-lucide="stethoscope"></i><span>帮助与诊断</span></button>
+              <button type="button" role="menuitem" id="menu-update"><i data-lucide="refresh-cw"></i><span>检查更新</span></button>
+              <div class="more-divider"></div>
+              <button type="button" role="menuitem" id="quit-button" class="menu-danger"><i data-lucide="power"></i><span>退出净取</span></button>
+            </div>
+          </div>
         </div>
       </div>
     </header>
@@ -84,6 +98,13 @@
 
         <div id="parse-message" class="message" role="alert" hidden></div>
 
+        <section id="batch-tray" class="batch-tray" hidden aria-live="polite"></section>
+
+        <section id="parse-skeleton" class="parse-skeleton" hidden aria-hidden="true">
+          <div class="skeleton-cover"></div>
+          <div class="skeleton-lines"><span></span><span></span><span></span></div>
+        </section>
+
         <section id="result-section" class="result-section" hidden aria-live="polite">
           <div id="result-card"></div>
         </section>
@@ -104,16 +125,13 @@
       <aside class="queue-panel" aria-label="下载队列">
         <div class="panel-heading">
           <div>
-            <p class="eyebrow">QUEUE</p>
-            <h2>下载队列</h2>
+            <p class="eyebrow">WORKSPACE</p>
+            <h2>当前任务</h2>
           </div>
-          <span id="queue-count" class="queue-count">0</span>
-        </div>
-        <div class="queue-toolbar" aria-label="任务筛选">
-          <button class="filter-button active" type="button" data-job-filter="all">全部</button>
-          <button class="filter-button" type="button" data-job-filter="active">进行中</button>
-          <button class="filter-button" type="button" data-job-filter="completed">已完成</button>
-          <button class="filter-button" type="button" data-job-filter="failed">失败</button>
+          <div class="panel-heading-actions">
+            <span id="queue-count" class="queue-count">0</span>
+            <button id="open-task-center" class="text-button" type="button">全部任务</button>
+          </div>
         </div>
         <div id="queue-empty" class="queue-empty">
           <div class="empty-icon"><i data-lucide="inbox"></i></div>
@@ -121,6 +139,9 @@
           <span>解析链接后，选择画质或图片即可开始。</span>
         </div>
         <div id="job-list" class="job-list"></div>
+        <div id="queue-overflow" class="queue-overflow" hidden>
+          <button type="button" class="secondary-button" id="show-all-rail-jobs">查看全部任务</button>
+        </div>
         <div class="panel-note">
           <i data-lucide="shield-check"></i>
           <span>仅保存你有权下载的公开内容，请尊重作者与平台规则。</span>
@@ -129,14 +150,19 @@
     </main>
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
-    <div id="mobile-progress" class="mobile-progress" hidden aria-live="polite">
+    <button id="mobile-progress" class="mobile-progress" type="button" hidden aria-live="polite" aria-label="打开任务中心">
       <div class="mobile-progress-copy">
         <strong id="mobile-progress-title">正在下载</strong>
         <span id="mobile-progress-stage">准备中</span>
       </div>
       <span id="mobile-progress-percent">0%</span>
       <div class="progress-track"><div id="mobile-progress-bar" class="progress-bar"></div></div>
-    </div>
+      <i data-lucide="chevron-up"></i>
+    </button>
+    <button id="mobile-primary-action" class="mobile-primary-action" type="button" hidden>
+      <i data-lucide="download"></i>
+      <span>下载当前内容</span>
+    </button>
 
     <dialog id="settings-dialog" class="app-dialog">
       <form method="dialog" id="settings-form">
@@ -144,22 +170,75 @@
           <div><p class="eyebrow">SETTINGS</p><h2>设置</h2></div>
           <button class="icon-button" value="cancel" aria-label="关闭设置"><i data-lucide="x"></i></button>
         </div>
-        <label class="field-label" for="setting-save-dir">默认保存目录</label>
-        <input id="setting-save-dir" class="dialog-input" type="text" spellcheck="false">
-        <label class="field-label" for="setting-cookie-file">可选 Cookie 文件（Netscape cookies.txt，仅本机保存）</label>
-        <input id="setting-cookie-file" class="dialog-input" type="text" spellcheck="false" placeholder="留空则不使用登录 Cookie">
-        <div class="checkbox-grid">
-          <label><input id="setting-auto-open" type="checkbox"> 完成后自动打开文件夹</label>
-          <label><input id="setting-notifications" type="checkbox"> 完成时发送浏览器通知</label>
-        </div>
-        <label class="field-label" for="setting-workers">下载并发数（1–4，修改后重启生效）</label>
-        <input id="setting-workers" class="dialog-input" type="number" min="1" max="4" value="2">
-        <p class="dialog-note">Cookie 只在得到你明确授权后由 yt-dlp 读取，不会上传或显示在日志中。</p>
+        <section class="settings-group">
+          <div class="settings-group-title"><strong>基础</strong><span>保存位置和完成后的反馈</span></div>
+          <label class="field-label" for="setting-save-dir">默认保存目录</label>
+          <div class="input-with-button">
+            <input id="setting-save-dir" class="dialog-input" type="text" spellcheck="false">
+            <button class="secondary-button" type="button" id="setting-choose-folder"><i data-lucide="folder-open"></i>选择</button>
+          </div>
+          <div class="checkbox-grid">
+            <label><input id="setting-auto-open" type="checkbox"> 完成后自动打开文件夹</label>
+            <label><input id="setting-notifications" type="checkbox"> 完成时发送浏览器通知</label>
+          </div>
+        </section>
+        <section class="settings-group">
+          <div class="settings-group-title"><strong>下载</strong><span>并发任务数量</span></div>
+          <label class="field-label" for="setting-workers">下载并发数（1–4）</label>
+          <input id="setting-workers" class="dialog-input compact-input" type="number" min="1" max="4" value="2">
+          <p class="inline-hint">修改后将在下次启动净取时生效。</p>
+        </section>
+        <details class="settings-advanced">
+          <summary>高级 · 登录 Cookie</summary>
+          <label class="field-label" for="setting-cookie-file">Netscape cookies.txt（可留空）</label>
+          <div class="input-with-button">
+            <input id="setting-cookie-file" class="dialog-input" type="text" spellcheck="false" placeholder="留空则不使用登录 Cookie">
+            <button class="secondary-button" type="button" id="choose-cookie-file"><i data-lucide="key-round"></i>选择文件</button>
+          </div>
+          <p class="dialog-note">只有在你明确选择文件后，yt-dlp 才会读取它；不会上传或显示在日志中。Cookie 只能访问账号本来有权限的内容。</p>
+        </details>
+        <section class="settings-group settings-about">
+          <div class="settings-group-title"><strong>关于与支持</strong><span id="settings-version">ClipFetch</span></div>
+          <div class="about-actions">
+            <button class="secondary-button" type="button" id="settings-diagnostics"><i data-lucide="stethoscope"></i>诊断信息</button>
+            <button class="secondary-button" type="button" id="settings-update"><i data-lucide="refresh-cw"></i>检查更新</button>
+          </div>
+        </section>
         <div class="dialog-actions">
           <button class="secondary-button" value="cancel" type="button" id="settings-cancel">取消</button>
           <button class="primary-button" value="default" type="submit">保存设置</button>
         </div>
       </form>
+    </dialog>
+
+    <dialog id="task-center-dialog" class="app-dialog task-center-dialog">
+      <div class="dialog-heading">
+        <div><p class="eyebrow">TASK CENTER</p><h2>全部任务</h2></div>
+        <button class="icon-button" type="button" id="task-center-close" aria-label="关闭任务中心"><i data-lucide="x"></i></button>
+      </div>
+      <div class="task-center-summary">
+        <div class="queue-toolbar" aria-label="任务筛选">
+          <button class="filter-button active" type="button" data-job-filter="all">全部</button>
+          <button class="filter-button" type="button" data-job-filter="active">进行中</button>
+          <button class="filter-button" type="button" data-job-filter="completed">已完成</button>
+          <button class="filter-button" type="button" data-job-filter="failed">失败</button>
+        </div>
+        <span id="task-center-count" class="task-center-count">0 个任务</span>
+      </div>
+      <div id="task-center-empty" class="queue-empty task-center-empty" hidden>
+        <div class="empty-icon"><i data-lucide="list-filter"></i></div>
+        <p>当前筛选没有任务</p><span>切换筛选查看其他记录。</span>
+      </div>
+      <div id="task-center-list" class="job-list task-center-list"></div>
+      <p class="dialog-note task-center-note">移除记录不会删除已经保存到磁盘的文件。</p>
+    </dialog>
+
+    <dialog id="lightbox-dialog" class="lightbox-dialog">
+      <button class="lightbox-close icon-button" type="button" id="lightbox-close" aria-label="关闭预览"><i data-lucide="x"></i></button>
+      <button class="lightbox-nav prev" type="button" id="lightbox-prev" aria-label="上一张"><i data-lucide="chevron-left"></i></button>
+      <img id="lightbox-image" alt="图片预览">
+      <button class="lightbox-nav next" type="button" id="lightbox-next" aria-label="下一张"><i data-lucide="chevron-right"></i></button>
+      <span id="lightbox-counter" class="lightbox-counter">1 / 1</span>
     </dialog>
 
     <dialog id="diagnostics-dialog" class="app-dialog">

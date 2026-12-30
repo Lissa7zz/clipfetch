@@ -49,12 +49,15 @@ def _write_instance(port: int) -> str:
 
 def _acquire_single_instance() -> bool:
     global _MUTEX_HANDLE
+    if os.environ.get("CLIPFETCH_DISABLE_SINGLE_INSTANCE") == "1":
+        return True
     if os.name != "nt":
         return True
     kernel32 = ctypes.windll.kernel32
     kernel32.CreateMutexW.restype = ctypes.c_void_p
     kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
-    _MUTEX_HANDLE = kernel32.CreateMutexW(None, False, "Local\\ClipFetchSingleInstance")
+    mutex_name = os.environ.get("CLIPFETCH_MUTEX_NAME", "Local\\ClipFetchSingleInstance")
+    _MUTEX_HANDLE = kernel32.CreateMutexW(None, False, mutex_name)
     return kernel32.GetLastError() != 183
 
 
@@ -90,8 +93,8 @@ def _start_tray(url: str, on_exit) -> None:
 
         image = Image.new("RGB", (64, 64), "#15211d")
         draw = ImageDraw.Draw(image)
-        draw.line((32, 14, 32, 40), fill="white", width=6)
-        draw.line((21, 31, 32, 42, 43, 31), fill="white", width=6)
+        draw.polygon([(9, 16), (24, 20), (32, 35), (17, 33)], fill="white")
+        draw.polygon([(55, 16), (40, 20), (32, 35), (47, 33)], fill="#b9e7da")
         draw.line((17, 51, 47, 51), fill="white", width=6)
 
         def open_ui(_icon=None, _item=None) -> None:

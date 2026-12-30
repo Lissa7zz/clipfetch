@@ -17,6 +17,12 @@ run in a Waitress process bound only to `127.0.0.1`. The responsive layout works
 at phone widths, but it is not a remote or LAN service. Media files are never
 uploaded to a third-party server.
 
+The v1.2 interface follows a **Quiet Workspace** layout: the start state focuses
+on pasting links, a completed result collapses the composer and becomes a single
+delivery card, and running work moves into a bounded current-task rail plus a
+full task center. Each content mode exposes one primary action and a persistent
+"view progress" state after enqueueing.
+
 ## 🖼️Demo
 
 ![ClipFetch desktop interface](assets/demo.png)
@@ -45,6 +51,16 @@ value before choosing **More info → Run anyway**.
 ## ✨Features
 
 - Extracts and strictly validates concrete Douyin/Bilibili work links
+- Progressive start / confirm / execute layout with a compact next-link composer after results
+- Delivery card with destination path, predicted filename or folder, and one primary CTA per mode
+- Mixed video/image results use a mode switch instead of two competing primary buttons
+- Bounded current-task rail, full task center dialog, modal task actions, and 12px minimum operational text
+- Batch tray with visible success/failure totals and inline retry for failed links
+- Image-only results render without video assumptions; image thumbnail lightbox supports keyboard navigation
+- Persistent "queued · view progress" state, clickable mobile progress bar, sticky mobile primary action, and bottom-sheet dialogs
+- Top bar reduced to tasks, settings, and a More menu; diagnostics, updates, and exit live in the menu
+- Grouped settings with collapsed advanced Cookie file picker and About/Support actions
+- Neutral parse cancellation that preserves the previous result instead of treating cancellation as an error
 - Resolves `v.douyin.com` and `b23.tv` short links without remote HTML scanning
 - Saves public Douyin videos using the normal playback stream
 - Saves Douyin image posts with thumbnail preview and per-image selection

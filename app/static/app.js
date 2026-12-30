@@ -6,6 +6,13 @@ const state = {
   previousStatuses: new Map(),
   jobNodes: new Map(),
   jobHashes: new Map(),
+  taskNodes: new Map(),
+  taskHashes: new Map(),
+  batchOutcomes: [],
+  joinedJobs: new Map(),
+  resultMode: "video",
+  previewImages: [],
+  previewIndex: 0,
   filter: "all",
   pollTimer: null,
   polling: false,
@@ -34,16 +41,27 @@ const elements = {
   parseElapsed: document.querySelector("#parse-elapsed"),
   parseCancel: document.querySelector("#parse-cancel"),
   message: document.querySelector("#parse-message"),
+  batchTray: document.querySelector("#batch-tray"),
+  parseSkeleton: document.querySelector("#parse-skeleton"),
   resultSection: document.querySelector("#result-section"),
   resultCard: document.querySelector("#result-card"),
   saveDir: document.querySelector("#save-dir"),
   chooseFolder: document.querySelector("#choose-folder"),
   quitButton: document.querySelector("#quit-button"),
   settingsButton: document.querySelector("#settings-button"),
+  taskCenterButton: document.querySelector("#task-center-button"),
+  topTaskBadge: document.querySelector("#top-task-badge"),
+  moreButton: document.querySelector("#more-button"),
+  morePopover: document.querySelector("#more-popover"),
+  menuSettings: document.querySelector("#menu-settings"),
   diagnosticsButton: document.querySelector("#diagnostics-button"),
+  menuUpdate: document.querySelector("#menu-update"),
   queueCount: document.querySelector("#queue-count"),
   queueEmpty: document.querySelector("#queue-empty"),
   jobList: document.querySelector("#job-list"),
+  queueOverflow: document.querySelector("#queue-overflow"),
+  openTaskCenter: document.querySelector("#open-task-center"),
+  showAllRailJobs: document.querySelector("#show-all-rail-jobs"),
   toast: document.querySelector("#toast"),
   runtimeStatus: document.querySelector("#runtime-status"),
   statusDot: document.querySelector(".status-dot"),
@@ -52,6 +70,7 @@ const elements = {
   mobileProgressStage: document.querySelector("#mobile-progress-stage"),
   mobileProgressPercent: document.querySelector("#mobile-progress-percent"),
   mobileProgressBar: document.querySelector("#mobile-progress-bar"),
+  mobilePrimaryAction: document.querySelector("#mobile-primary-action"),
   settingsDialog: document.querySelector("#settings-dialog"),
   settingsForm: document.querySelector("#settings-form"),
   settingSaveDir: document.querySelector("#setting-save-dir"),
@@ -59,6 +78,11 @@ const elements = {
   settingAutoOpen: document.querySelector("#setting-auto-open"),
   settingNotifications: document.querySelector("#setting-notifications"),
   settingWorkers: document.querySelector("#setting-workers"),
+  settingChooseFolder: document.querySelector("#setting-choose-folder"),
+  chooseCookieFile: document.querySelector("#choose-cookie-file"),
+  settingsVersion: document.querySelector("#settings-version"),
+  settingsDiagnostics: document.querySelector("#settings-diagnostics"),
+  settingsUpdate: document.querySelector("#settings-update"),
   settingsCancel: document.querySelector("#settings-cancel"),
   diagnosticsDialog: document.querySelector("#diagnostics-dialog"),
   diagnosticsContent: document.querySelector("#diagnostics-content"),
@@ -69,6 +93,17 @@ const elements = {
   quitDialog: document.querySelector("#quit-dialog"),
   quitDialogCopy: document.querySelector("#quit-dialog-copy"),
   quitBack: document.querySelector("#quit-back"),
+  taskCenterDialog: document.querySelector("#task-center-dialog"),
+  taskCenterClose: document.querySelector("#task-center-close"),
+  taskCenterList: document.querySelector("#task-center-list"),
+  taskCenterEmpty: document.querySelector("#task-center-empty"),
+  taskCenterCount: document.querySelector("#task-center-count"),
+  lightboxDialog: document.querySelector("#lightbox-dialog"),
+  lightboxImage: document.querySelector("#lightbox-image"),
+  lightboxClose: document.querySelector("#lightbox-close"),
+  lightboxPrev: document.querySelector("#lightbox-prev"),
+  lightboxNext: document.querySelector("#lightbox-next"),
+  lightboxCounter: document.querySelector("#lightbox-counter"),
 };
 
 const platformNames = { douyin: "抖音", bilibili: "哔哩哔哩" };
@@ -90,9 +125,10 @@ function icons() {
   if (window.lucide) window.lucide.createIcons({ attrs: { "aria-hidden": "true" } });
 }
 
-function showMessage(message, detail = "") {
+function showMessage(message, detail = "", tone = "error") {
   elements.message.replaceChildren();
   elements.message.hidden = !message;
+  elements.message.dataset.tone = tone;
   if (!message) return;
   const text = document.createElement("strong");
   text.textContent = message;
@@ -197,6 +233,7 @@ function fillSettingsDialog() {
   elements.settingAutoOpen.checked = Boolean(state.settings.auto_open);
   elements.settingNotifications.checked = state.settings.notifications !== false;
   elements.settingWorkers.value = state.settings.max_workers || 2;
+  elements.settingsVersion.textContent = `ClipFetch v${document.body.dataset.version || state.settings.version || ""}`.trim();
 }
 
 function openSettings() {
@@ -234,6 +271,8 @@ function setParsing(active) {
   elements.parseButton.disabled = active;
   elements.pasteButton.disabled = active;
   elements.parseProgress.hidden = !active;
+  elements.parseSkeleton.hidden = !active || Boolean(state.result);
+  document.body.classList.toggle("is-parsing", active);
   const label = elements.parseButton.querySelector("span");
   label.textContent = active ? "正在解析" : "解析内容";
   const icon = elements.parseButton.querySelector("svg");
@@ -280,10 +319,9 @@ async function parseLink(event) {
   }
   state.parseCancelled = false;
   state.parseTasks = [];
-  state.batchResults = [];
+  state.batchOutcomes = [];
   setParsing(true);
   setParseStage("正在创建解析任务");
-  elements.resultSection.hidden = true;
   try {
     const lines = inputLines(text);
     if (lines.length > 1) {
@@ -291,14 +329,13 @@ async function parseLink(event) {
         method: "POST",
         body: JSON.stringify({ lines }),
       });
-      state.parseTasks = batch.tasks || [];
+      state.parseTasks = (batch.tasks || []).map((task, index) => ({ ...task, input: lines[index] }));
     } else {
-      state.parseTasks = [
-        await requestJson("/api/parse/start", {
+      const task = await requestJson("/api/parse/start", {
           method: "POST",
           body: JSON.stringify({ text }),
-        }),
-      ];
+        });
+      state.parseTasks = [{ ...task, input: text }];
     }
     const finished = [];
     for (let index = 0; index < state.parseTasks.length; index += 1) {
@@ -306,9 +343,12 @@ async function parseLink(event) {
       const prefix = state.parseTasks.length > 1 ? `批量 ${index + 1}/${state.parseTasks.length} · ` : "";
       setParseStage(`${prefix}${state.parseTasks[index].stage || "正在解析"}`);
       const task = await pollParseTask(state.parseTasks[index].id);
-      finished.push(task);
+      finished.push({ ...task, input: state.parseTasks[index].input });
     }
-    if (state.parseCancelled) throw new Error("解析已取消");
+    if (state.parseCancelled) {
+      showMessage("解析已取消。当前结果会继续保留，可以修改链接后重新开始。", "", "info");
+      return;
+    }
     const completed = finished.filter((task) => task.status === "completed" && task.result);
     if (!completed.length) {
       const failed = finished.find((task) => task.error);
@@ -317,13 +357,11 @@ async function parseLink(event) {
       throw error;
     }
     state.batchResults = completed.map((task) => task.result);
+    state.batchOutcomes = finished;
+    renderBatchTray();
     renderResult(state.batchResults[0], true);
-    if (finished.length > 1) {
-      const failedCount = finished.filter((task) => task.status !== "completed").length;
-      showToast(`已解析 ${completed.length}/${finished.length} 条${failedCount ? `，${failedCount} 条失败` : ""}`);
-    }
   } catch (error) {
-    showMessage(error.message, error.detail);
+    if (error.message !== "解析已取消") showMessage(error.message, error.detail, "error");
   } finally {
     setParsing(false);
     icons();
@@ -339,7 +377,7 @@ async function cancelParsing() {
       .map((task) => requestJson(`/api/parse/${encodeURIComponent(task.id)}/cancel`, { method: "POST", body: "{}" })),
   );
   setParsing(false);
-  showToast("解析已取消");
+  showMessage("解析已取消。当前结果会继续保留，可以修改链接后重新开始。", "", "info");
 }
 
 function qualityMeta(quality) {
@@ -365,10 +403,14 @@ function updateImageSelectionSummary() {
   if (summary) summary.textContent = `已选 ${selected} / ${inputs.length} 张`;
   const button = elements.resultCard.querySelector('[data-download-mode="images"]');
   if (button) {
-    button.disabled = selected === 0;
-    button.innerHTML = `<i data-lucide="images"></i> 保存所选 ${selected} 张`;
-    icons();
+    if (!button.dataset.joinedJob) {
+      button.disabled = selected === 0;
+      button.innerHTML = `<i data-lucide="download"></i> 保存所选 ${selected} 张`;
+      icons();
+    }
   }
+  if (typeof updateDestinationPreview === "function") updateDestinationPreview();
+  if (typeof updateMobilePrimaryAction === "function") updateMobilePrimaryAction();
 }
 
 function setAllImages(selected) {
@@ -378,7 +420,69 @@ function setAllImages(selected) {
   updateImageSelectionSummary();
 }
 
-function renderResult(result, preserveBatch = false) {
+function renderBatchTray() {
+  const outcomes = state.batchOutcomes;
+  if (outcomes.length <= 1) {
+    elements.batchTray.hidden = true;
+    elements.batchTray.innerHTML = "";
+    return;
+  }
+  const completed = outcomes.filter((item) => item.status === "completed" && item.result);
+  const failed = outcomes.filter((item) => !(item.status === "completed" && item.result));
+  elements.batchTray.hidden = false;
+  elements.batchTray.innerHTML = `
+    <div class="batch-tray-summary">
+      <div><strong>批量解析</strong><span>共 ${outcomes.length} 条 · 成功 ${completed.length} 条${failed.length ? ` · 失败 ${failed.length} 条` : ""}</span></div>
+      <span class="batch-progress-pill ${failed.length ? "has-failure" : ""}">${completed.length}/${outcomes.length}</span>
+    </div>
+    ${failed.length ? `<div class="batch-failures">${failed
+      .map((item, index) => {
+        const originalIndex = outcomes.indexOf(item);
+        const label = item.input?.replace(/^https?:\/\//, "").slice(0, 58) || `第 ${originalIndex + 1} 条`;
+        return `<div class="batch-failure-row"><span><i data-lucide="circle-alert"></i><b>${escapeHtml(label)}</b><small>${escapeHtml(item.error || "解析失败")}</small></span><button type="button" class="text-button" data-batch-retry="${originalIndex}">重试</button></div>`;
+      })
+      .join("")}</div>` : ""}
+  `;
+  elements.batchTray.querySelectorAll("[data-batch-retry]").forEach((button) => {
+    button.addEventListener("click", () => retryBatchOutcome(Number(button.dataset.batchRetry), button));
+  });
+  icons();
+}
+
+async function retryBatchOutcome(index, button) {
+  const outcome = state.batchOutcomes[index];
+  if (!outcome?.input || state.parsing) return;
+  state.parsing = true;
+  const previous = button.textContent;
+  button.disabled = true;
+  button.textContent = "重试中";
+  try {
+    const started = await requestJson("/api/parse/start", {
+      method: "POST",
+      body: JSON.stringify({ text: outcome.input }),
+    });
+    const finished = await pollParseTask(started.id);
+    state.batchOutcomes[index] = { ...finished, input: outcome.input };
+    if (finished.status === "completed" && finished.result) {
+      state.batchResults.push(finished.result);
+      renderResult(state.result || finished.result, true);
+      showToast("这条链接解析成功，已加入批量结果");
+    } else {
+      showToast(finished.error || "重试仍未成功");
+    }
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    state.parsing = false;
+    if (button.isConnected) {
+      button.disabled = false;
+      button.textContent = previous;
+    }
+    renderBatchTray();
+  }
+}
+
+function renderResultLegacy(result, preserveBatch = false) {
   state.result = result;
   if (!preserveBatch) state.batchResults = [result];
   const video = result.video;
@@ -520,6 +624,226 @@ function renderResult(result, preserveBatch = false) {
   icons();
 }
 
+function safePreviewName(value) {
+  return String(value || "未命名作品").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim().slice(0, 64) || "未命名作品";
+}
+
+function currentResultMode(result) {
+  if (result?.video && result?.images?.length) return state.resultMode === "images" ? "images" : "video";
+  return result?.images?.length ? "images" : "video";
+}
+
+function joinedKey(result, mode) {
+  return `${result?.result_id || "result"}:${mode}`;
+}
+
+function selectedImageCount() {
+  return elements.resultCard.querySelectorAll("[data-image-index]:checked").length;
+}
+
+function updateMobilePrimaryAction() {
+  if (!state.result || state.exited || !window.matchMedia("(max-width: 600px)").matches) {
+    elements.mobilePrimaryAction.hidden = true;
+    return;
+  }
+  const mode = currentResultMode(state.result);
+  const jobId = state.joinedJobs.get(joinedKey(state.result, mode));
+  const activeJob = jobId ? state.jobs.get(jobId) : null;
+  elements.mobilePrimaryAction.hidden = false;
+  elements.mobilePrimaryAction.dataset.mode = mode;
+  elements.mobilePrimaryAction.dataset.joinedJob = activeJob ? activeJob.id : "";
+  if (activeJob && isActiveJob(activeJob)) {
+    elements.mobilePrimaryAction.innerHTML = '<i data-lucide="list-checks"></i><span>已加入队列 · 查看进度</span>';
+  } else if (mode === "images") {
+    const count = selectedImageCount();
+    elements.mobilePrimaryAction.innerHTML = `<i data-lucide="download"></i><span>保存所选 ${count} 张</span>`;
+  } else {
+    const quality = elements.resultCard.querySelector("#quality-select");
+    const label = quality?.selectedOptions?.[0]?.textContent?.split(" · ")[0] || state.result.video?.qualities?.[0]?.label || "最高可用";
+    elements.mobilePrimaryAction.innerHTML = `<i data-lucide="download"></i><span>下载 ${escapeHtml(label)}</span>`;
+  }
+  icons();
+}
+
+function openLightbox(index) {
+  if (!state.previewImages.length) return;
+  state.previewIndex = Math.max(0, Math.min(index, state.previewImages.length - 1));
+  elements.lightboxImage.src = state.previewImages[state.previewIndex].proxy_url || "";
+  elements.lightboxCounter.textContent = `${state.previewIndex + 1} / ${state.previewImages.length}`;
+  elements.lightboxPrev.disabled = state.previewImages.length < 2;
+  elements.lightboxNext.disabled = state.previewImages.length < 2;
+  if (!elements.lightboxDialog.open) elements.lightboxDialog.showModal();
+}
+
+function renderResult(result, preserveBatch = false) {
+  state.result = result;
+  state.resultMode = currentResultMode(result);
+  if (!preserveBatch) state.batchResults = [result];
+  state.previewImages = result.images || [];
+  const video = result.video;
+  const images = result.images || [];
+  const mixed = Boolean(video && images.length);
+  const mode = state.resultMode;
+  const platform = platformNames[result.platform] || result.platform;
+  const duration = formatDuration(result.duration);
+  const thumbnail = result.thumbnail_proxy ? `<img src="${escapeHtml(result.thumbnail_proxy)}" alt="">` : "";
+  const batchTabs = state.batchResults.length > 1
+    ? `<div class="batch-tabs" role="tablist" aria-label="批量解析结果">${state.batchResults
+        .map((item, index) => `<button type="button" role="tab" aria-selected="${item === result}" class="batch-tab ${item === result ? "active" : ""}" data-batch-index="${index}"><span>${index + 1}</span>${escapeHtml(item.title)}</button>`)
+        .join("")}</div>`
+    : "";
+  const pills = [];
+  if (video) pills.push('<span class="content-pill video-type">视频</span>');
+  if (images.length) {
+    const coverOnly = images.every((image) => image.role === "article_cover");
+    pills.push(`<span class="content-pill images">${coverOnly ? "图文封面" : "图片"} · ${images.length}</span>`);
+  }
+  const modeSwitch = mixed
+    ? `<div class="mode-switch" role="tablist" aria-label="选择下载内容"><button type="button" role="tab" aria-selected="${mode === "video"}" class="${mode === "video" ? "active" : ""}" data-result-mode="video"><i data-lucide="clapperboard"></i>视频</button><button type="button" role="tab" aria-selected="${mode === "images"}" class="${mode === "images" ? "active" : ""}" data-result-mode="images"><i data-lucide="images"></i>图片 ${images.length}</button></div>`
+    : "";
+
+  let videoPanel = "";
+  if (video) {
+    const qualities = video.qualities || [];
+    const pages = video.pages || [];
+    const joinedJobId = state.joinedJobs.get(joinedKey(result, "video"));
+    const joinedJob = joinedJobId ? state.jobs.get(joinedJobId) : null;
+    const joinedActive = joinedJob && isActiveJob(joinedJob);
+    videoPanel = `
+      <div class="mode-panel" data-mode-panel="video" ${mode === "video" ? "" : "hidden"}>
+        <div class="confirm-row">
+          <div class="option-icon"><i data-lucide="clapperboard"></i></div>
+          <div class="option-copy"><strong>视频</strong><span>FFmpeg 流复制合并，不重新编码</span></div>
+          <select class="quality-select" id="quality-select" aria-label="视频画质">${qualities.map((quality) => `<option value="${escapeHtml(quality.value)}">${escapeHtml(quality.label)}${qualityMeta(quality).length ? ` · ${escapeHtml(qualityMeta(quality).join(" · "))}` : ""}</option>`).join("")}</select>
+        </div>
+        ${pages.length > 1 ? `<div class="page-row"><label for="page-select">分 P</label><select id="page-select" class="page-select">${pages.map((page) => `<option value="${page.index}" ${page.index === (video.selected_page || 1) ? "selected" : ""}>P${page.index} · ${escapeHtml(page.title)}</option>`).join("")}</select></div>` : ""}
+        <div class="selected-spec" id="selected-quality-summary"></div>
+        <button class="download-button primary-download ${joinedActive ? "joined" : ""}" type="button" data-download-mode="video" ${joinedActive ? `data-joined-job="${joinedJob.id}"` : ""}>
+          <i data-lucide="${joinedActive ? "list-checks" : "download"}"></i>${joinedActive ? "已加入队列 · 查看进度" : "下载视频"}
+        </button>
+      </div>`;
+  }
+
+  let imagePanel = "";
+  if (images.length) {
+    const joinedJobId = state.joinedJobs.get(joinedKey(result, "images"));
+    const joinedJob = joinedJobId ? state.jobs.get(joinedJobId) : null;
+    const joinedActive = joinedJob && isActiveJob(joinedJob);
+    const tiles = images.map((image, index) => `
+      <div class="image-tile">
+        <input type="checkbox" data-image-index="${index}" checked aria-label="选择第 ${index + 1} 张图片">
+        <button type="button" class="image-preview-button" data-preview-index="${index}" aria-label="预览第 ${index + 1} 张图片">
+          <span class="image-placeholder"><i data-lucide="image"></i></span>
+          ${image.proxy_url ? `<img loading="lazy" src="${escapeHtml(image.proxy_url)}" alt="">` : ""}
+          <span class="image-zoom-hint"><i data-lucide="maximize-2"></i>预览</span>
+        </button>
+        <span class="image-number">${index + 1}</span>
+        ${image.role === "article_cover" ? '<span class="image-role">封面</span>' : ""}
+      </div>`).join("");
+    imagePanel = `
+      <div class="mode-panel" data-mode-panel="images" ${mode === "images" ? "" : "hidden"}>
+        <div class="image-selection-head">
+          <div class="option-copy"><strong>图片</strong><span id="image-selection-summary">已选 ${images.length} / ${images.length} 张</span></div>
+          <div class="image-selection-actions"><button type="button" class="text-button" data-image-select="all">全选</button><button type="button" class="text-button" data-image-select="none">全不选</button></div>
+        </div>
+        <div class="image-grid">${tiles}</div>
+        <button class="download-button primary-download ${joinedActive ? "joined" : ""}" type="button" data-download-mode="images" ${joinedActive ? `data-joined-job="${joinedJob.id}"` : ""}>
+          <i data-lucide="${joinedActive ? "list-checks" : "download"}"></i>${joinedActive ? "已加入队列 · 查看进度" : `保存所选 ${images.length} 张`}
+        </button>
+      </div>`;
+  }
+
+  const predicted = mode === "images"
+    ? `${safePreviewName(result.title)} [${result.content_id || "images"}] · 已选 ${images.length} 张`
+    : `${safePreviewName(result.title)} [${result.content_id || "video"}] ${video?.qualities?.[0]?.label || ""}.mp4`;
+  elements.resultCard.innerHTML = `
+    ${batchTabs}
+    <article class="result-card delivery-card">
+      <div class="result-main">
+        <div class="cover-wrap">
+          ${thumbnail}<div class="cover-fallback"><i data-lucide="image"></i></div>
+          <span class="source-badge"><i data-lucide="${result.platform === "douyin" ? "music-2" : "tv-minimal-play"}"></i>${escapeHtml(platform)}</span>
+        </div>
+        <div class="result-info">
+          <div class="result-meta">${result.author ? `<span><i data-lucide="user-round"></i>${escapeHtml(result.author)}</span>` : ""}${duration ? `<span><i data-lucide="clock-3"></i>${escapeHtml(duration)}</span>` : ""}</div>
+          <h2>${escapeHtml(result.title)}</h2>
+          <div class="content-pills">${pills.join("")}</div>
+        </div>
+      </div>
+      <div class="download-options">${modeSwitch}${videoPanel}${imagePanel}</div>
+      <div class="destination-strip">
+        <div class="destination-icon"><i data-lucide="folder-check"></i></div>
+        <div class="destination-copy"><span>保存到</span><strong id="destination-path">${escapeHtml(elements.saveDir.value || state.settings.save_dir)}</strong><small id="destination-preview">将保存为 ${escapeHtml(predicted)}</small></div>
+        <button type="button" class="secondary-button" data-choose-folder><i data-lucide="folder-open"></i>更改</button>
+      </div>
+    </article>`;
+  elements.resultSection.hidden = false;
+  document.body.classList.add("has-result");
+
+  elements.resultCard.querySelectorAll("img").forEach((image) => {
+    const removeBroken = () => image.remove();
+    image.addEventListener("error", removeBroken);
+    if (image.complete && image.naturalWidth === 0) removeBroken();
+  });
+  elements.resultCard.querySelectorAll("[data-batch-index]").forEach((button) => button.addEventListener("click", () => renderResult(state.batchResults[Number(button.dataset.batchIndex)], true)));
+  elements.resultCard.querySelectorAll("[data-result-mode]").forEach((button) => button.addEventListener("click", () => {
+    state.resultMode = button.dataset.resultMode;
+    elements.resultCard.querySelectorAll("[data-result-mode]").forEach((item) => {
+      const active = item === button;
+      item.classList.toggle("active", active);
+      item.setAttribute("aria-selected", String(active));
+    });
+    elements.resultCard.querySelectorAll("[data-mode-panel]").forEach((panel) => {
+      panel.hidden = panel.dataset.modePanel !== state.resultMode;
+    });
+    updateImageSelectionSummary();
+    updateMobilePrimaryAction();
+  }));
+  elements.resultCard.querySelectorAll("[data-download-mode]").forEach((button) => button.addEventListener("click", () => {
+    const joinedId = button.dataset.joinedJob;
+    if (joinedId) introTaskCenter(joinedId);
+    else startDownload(button.dataset.downloadMode, button);
+  }));
+  elements.resultCard.querySelectorAll("[data-image-index]").forEach((input) => input.addEventListener("change", () => {
+    updateImageSelectionSummary();
+    updateDestinationPreview();
+  }));
+  elements.resultCard.querySelectorAll("[data-image-select]").forEach((button) => button.addEventListener("click", () => setAllImages(button.dataset.imageSelect === "all")));
+  elements.resultCard.querySelectorAll("[data-preview-index]").forEach((button) => button.addEventListener("click", () => openLightbox(Number(button.dataset.previewIndex))));
+  elements.resultCard.querySelectorAll("[data-choose-folder]").forEach((button) => button.addEventListener("click", chooseFolder));
+  const qualitySelect = elements.resultCard.querySelector("#quality-select");
+  const updateSelectedSpec = () => {
+    const summary = elements.resultCard.querySelector("#selected-quality-summary");
+    if (!summary || !qualitySelect) return;
+    const selected = (video?.qualities || []).find((item) => String(item.value) === qualitySelect.value) || video?.qualities?.[0];
+    const values = [selected?.width && selected?.height ? `${selected.width}×${selected.height}` : "", ...qualityMeta(selected)].filter(Boolean);
+    summary.textContent = values.join(" · ") || "使用当前公开接口提供的画质";
+    updateDestinationPreview();
+    updateMobilePrimaryAction();
+  };
+  qualitySelect?.addEventListener("change", updateSelectedSpec);
+  updateSelectedSpec();
+  updateImageSelectionSummary();
+  icons();
+  updateMobilePrimaryAction();
+}
+
+function updateDestinationPreview() {
+  if (!state.result) return;
+  const preview = elements.resultCard.querySelector("#destination-preview");
+  const path = elements.resultCard.querySelector("#destination-path");
+  if (path) path.textContent = elements.saveDir.value || state.settings.save_dir;
+  if (!preview) return;
+  const mode = currentResultMode(state.result);
+  if (mode === "images") {
+    preview.textContent = `将保存为 ${safePreviewName(state.result.title)} [${state.result.content_id || "images"}] 文件夹 · 已选 ${selectedImageCount()} 张`;
+  } else {
+    const selected = elements.resultCard.querySelector("#quality-select")?.selectedOptions?.[0];
+    const label = selected?.textContent?.split(" · ")[0] || "最佳画质";
+    preview.textContent = `将保存为 ${safePreviewName(state.result.title)} [${state.result.content_id || "video"}] ${label}.mp4`;
+  }
+}
+
 async function pasteFromClipboard() {
   try {
     const text = await navigator.clipboard.readText();
@@ -545,12 +869,30 @@ async function chooseFolder() {
     if (!data.cancelled && data.path) {
       elements.saveDir.value = data.path;
       state.settings.save_dir = data.path;
+      updateDestinationPreview();
     }
   } catch (error) {
     showToast(error.message || "文件夹选择失败，可以直接输入保存路径");
   } finally {
     elements.chooseFolder.disabled = false;
     elements.chooseFolder.innerHTML = previous;
+    icons();
+  }
+}
+
+async function chooseCookieFile() {
+  const previous = elements.chooseCookieFile.innerHTML;
+  elements.chooseCookieFile.disabled = true;
+  elements.chooseCookieFile.innerHTML = '<i data-lucide="loader-circle" class="spin"></i> 选择中';
+  icons();
+  try {
+    const data = await requestJson("/api/choose-cookie-file", { method: "POST", body: "{}", timeoutMs: 125000 });
+    if (!data.cancelled && data.path) elements.settingCookieFile.value = data.path;
+  } catch (error) {
+    showToast(error.message);
+  } finally {
+    elements.chooseCookieFile.disabled = false;
+    elements.chooseCookieFile.innerHTML = previous;
     icons();
   }
 }
@@ -592,23 +934,19 @@ async function startDownload(mode, button) {
       }),
     });
     state.jobs.set(job.id, job);
+    state.joinedJobs.set(joinedKey(state.result, mode), job.id);
     state.lastSnapshotAt = 0;
     broadcastJobsChanged();
     await refreshJobs(true);
     startPolling();
     showToast("已加入下载队列");
-    button.innerHTML = '<i data-lucide="check"></i> 已加入队列';
-    window.setTimeout(() => {
-      if (button.isConnected) {
-        button.disabled = false;
-        button.removeAttribute("aria-busy");
-        button.innerHTML = previous;
-        icons();
-      }
-    }, 1800);
-    if (window.matchMedia("(max-width: 900px)").matches) {
-      document.querySelector(".queue-panel")?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
+    button.disabled = false;
+    button.removeAttribute("aria-busy");
+    button.dataset.joinedJob = job.id;
+    button.classList.add("joined");
+    button.innerHTML = '<i data-lucide="list-checks"></i> 已加入队列 · 查看进度';
+    updateMobilePrimaryAction();
+    icons();
   } catch (error) {
     button.disabled = false;
     button.removeAttribute("aria-busy");
@@ -649,23 +987,24 @@ function renderJob(job) {
   } else if (job.status === "queued" && job.queue_position) {
     detail = `队列第 ${job.queue_position} 位`;
   }
-  const actions = [];
-  if (["queued", "running"].includes(job.status)) actions.push(jobActionButton("cancel", "取消", "x"));
-  if (["failed", "cancelled", "interrupted"].includes(job.status)) actions.push(jobActionButton("retry", "重试", "rotate-ccw"));
-  if (job.output_path && job.status !== "queued") actions.push(jobActionButton("open-folder", "打开文件夹", "folder-open"));
-  if (job.output_path && ["completed", "failed", "cancelled"].includes(job.status)) actions.push(jobActionButton("copy-path", "复制路径", "copy"));
-  if (!isActiveJob(job)) actions.push(jobActionButton("remove", "移除", "trash-2", "danger"));
+  let primary = "";
+  if (["queued", "running", "cancelling"].includes(job.status)) primary = jobActionButton("cancel", "取消任务", "x", "primary");
+  else if (["failed", "cancelled", "interrupted"].includes(job.status)) primary = jobActionButton("retry", "重新尝试", "rotate-ccw", "primary");
+  else if (job.output_path) primary = jobActionButton("open-folder", "打开文件夹", "folder-open", "primary");
+  const more = [];
+  if (job.output_path && job.status !== "queued" && !primary.includes('data-job-action="open-folder"')) more.push(jobActionButton("open-folder", "打开文件夹", "folder-open"));
+  if (job.output_path && ["completed", "failed", "cancelled", "interrupted"].includes(job.status)) more.push(jobActionButton("copy-path", "复制路径", "copy"));
+  if (!isActiveJob(job)) more.push(jobActionButton("remove", "移除记录", "trash-2", "danger"));
   const errorDetail = job.error_detail
-    ? `<details class="job-error-detail"><summary>技术详情</summary><pre>${escapeHtml(job.error_detail)}</pre></details>`
+    ? `<details class="job-error-detail"><summary>技术详情${job.error_code ? ` · ${escapeHtml(job.error_code)}` : ""}</summary><pre>${escapeHtml(job.error_detail)}</pre></details>`
     : "";
-  const code = job.error_code ? `<span class="error-code">${escapeHtml(job.error_code)}</span>` : "";
   return `
     <article class="job-item ${escapeHtml(job.status)} ${escapeHtml(job.mode)}" data-job-id="${escapeHtml(job.id)}" data-status="${escapeHtml(job.status)}">
       <div class="job-top">
         <div class="job-icon ${escapeHtml(job.status)} ${escapeHtml(job.mode)}"><i data-lucide="${jobIcon(job)}"></i></div>
         <div class="job-copy">
           <p class="job-title">${escapeHtml(job.title)}</p>
-          <div class="job-status-line"><span class="job-stage">${escapeHtml(job.stage)}</span>${code}</div>
+          <div class="job-status-line"><span class="job-stage">${escapeHtml(job.stage)}</span></div>
         </div>
         <span class="job-percent">${Math.round(percent)}%</span>
       </div>
@@ -673,7 +1012,7 @@ function renderJob(job) {
       ${job.error ? `<div class="job-detail job-error">${escapeHtml(job.error)}</div>` : detail ? `<div class="job-detail">${escapeHtml(detail)}</div>` : ""}
       ${errorDetail}
       ${job.status === "completed" && job.output_path ? `<div class="job-detail-path">${escapeHtml(job.output_path)}</div>` : ""}
-      ${actions.length ? `<div class="job-actions">${actions.join("")}</div>` : ""}
+      <div class="job-footer">${primary}${more.length ? `<details class="job-more"><summary aria-label="更多操作"><i data-lucide="ellipsis"></i></summary><div class="job-more-menu">${more.join("")}</div></details>` : ""}</div>
     </article>`;
 }
 
@@ -692,7 +1031,7 @@ function jobHash(job) {
   ]);
 }
 
-function renderJobs() {
+function renderJobsLegacy() {
   const all = [...state.jobs.values()].sort((a, b) => {
     const activeDelta = Number(isActiveJob(b)) - Number(isActiveJob(a));
     return activeDelta || Number(b.created_at) - Number(a.created_at);
@@ -738,10 +1077,87 @@ function renderJobs() {
   updateMobileProgress(all);
 }
 
-function updateMobileProgress(jobs) {
+function updateMobileProgressLegacy(jobs) {
   const active = jobs.find((job) => ["running", "cancelling"].includes(job.status)) || jobs.find((job) => job.status === "queued");
   const show = Boolean(active) && window.matchMedia("(max-width: 900px)").matches && !state.exited;
   elements.mobileProgress.hidden = !show;
+  if (!active) return;
+  const percent = Math.max(0, Math.min(Number(active.percent) || 0, 100));
+  elements.mobileProgressTitle.textContent = active.title;
+  elements.mobileProgressStage.textContent = active.stage;
+  elements.mobileProgressPercent.textContent = `${Math.round(percent)}%`;
+  elements.mobileProgressBar.style.width = `${percent}%`;
+}
+
+function renderJobCollection(container, nodes, hashes, jobs) {
+  const ids = new Set(jobs.map((job) => job.id));
+  let changed = false;
+  for (const [jobId, node] of nodes) {
+    if (!ids.has(jobId)) {
+      node.remove();
+      nodes.delete(jobId);
+      hashes.delete(jobId);
+    }
+  }
+  for (const job of jobs) {
+    const hash = jobHash(job);
+    let node = nodes.get(job.id);
+    if (!node || hashes.get(job.id) !== hash) {
+      const template = document.createElement("template");
+      template.innerHTML = renderJob(job).trim();
+      const next = template.content.firstElementChild;
+      if (node) node.replaceWith(next);
+      node = next;
+      nodes.set(job.id, node);
+      hashes.set(job.id, hash);
+      changed = true;
+    }
+    container.append(node);
+  }
+  return changed;
+}
+
+function renderJobs() {
+  const all = [...state.jobs.values()].sort((a, b) => {
+    const activeDelta = Number(isActiveJob(b)) - Number(isActiveJob(a));
+    return activeDelta || Number(b.updated_at || b.created_at) - Number(a.updated_at || a.created_at);
+  });
+  const activeJobs = all.filter(isActiveJob);
+  const recentFinished = all.filter((job) => !isActiveJob(job)).slice(0, 3);
+  const railJobs = [...activeJobs.slice(0, 2), ...recentFinished].slice(0, 5);
+  const railChanged = renderJobCollection(elements.jobList, state.jobNodes, state.jobHashes, railJobs);
+  elements.queueEmpty.hidden = railJobs.length > 0;
+  elements.queueOverflow.hidden = all.length <= railJobs.length;
+  elements.queueCount.textContent = String(state.jobsTotal);
+  elements.queueCount.title = `共 ${state.jobsTotal} 个任务，${state.activeCount} 个进行中`;
+  const badgeValue = state.activeCount > 0 ? state.activeCount : state.jobsTotal;
+  elements.topTaskBadge.textContent = String(badgeValue);
+  elements.topTaskBadge.hidden = state.jobsTotal === 0;
+  const visible = all.filter(matchesFilter);
+  const taskChanged = renderJobCollection(elements.taskCenterList, state.taskNodes, state.taskHashes, visible);
+  elements.taskCenterEmpty.hidden = visible.length > 0;
+  elements.taskCenterCount.textContent = `${visible.length} / ${state.jobsTotal} 个任务`;
+  if (railChanged || taskChanged) icons();
+  document.body.classList.toggle("has-active-job", state.activeCount > 0);
+  updateMobileProgress(all);
+  updateMobilePrimaryAction();
+}
+
+function updateMobileProgress(jobs) {
+  const active = jobs.find((job) => ["running", "cancelling"].includes(job.status)) || jobs.find((job) => job.status === "queued");
+  const recentFailure = !active
+    ? jobs.find((job) => job.status === "failed" && Date.now() / 1000 - Number(job.updated_at || 0) < 12)
+    : null;
+  const show = Boolean(active || recentFailure) && window.matchMedia("(max-width: 900px)").matches && !state.exited;
+  elements.mobileProgress.hidden = !show;
+  elements.mobileProgress.classList.toggle("failed", Boolean(recentFailure));
+  if (recentFailure) {
+    elements.mobileProgressTitle.textContent = "下载失败 · 点击查看";
+    elements.mobileProgressStage.textContent = recentFailure.title;
+    elements.mobileProgressPercent.textContent = "查看";
+    elements.mobileProgressBar.style.width = "100%";
+    return;
+  }
   if (!active) return;
   const percent = Math.max(0, Math.min(Number(active.percent) || 0, 100));
   elements.mobileProgressTitle.textContent = active.title;
@@ -830,12 +1246,12 @@ async function refreshJobs(forceFull = false) {
     state.lastSnapshotAt = snapshot.server_time;
     state.pollFailures = 0;
     renderJobs();
-    setRuntimeStatus("本机运行", false);
+    setRuntimeStatus("仅本机 · 已连接", false);
     active = state.activeCount > 0;
     if (!active) stopPolling();
   } catch {
     state.pollFailures += 1;
-    setRuntimeStatus("连接中断，正在重试…", true);
+    setRuntimeStatus("正在重连…", true);
   } finally {
     state.pollInFlight = false;
   }
@@ -882,6 +1298,11 @@ function markExited() {
   elements.chooseFolder.disabled = true;
   elements.settingsButton.disabled = true;
   elements.diagnosticsButton.disabled = true;
+  elements.moreButton.disabled = true;
+  elements.taskCenterButton.disabled = true;
+  elements.mobilePrimaryAction.disabled = true;
+  elements.mobileProgress.disabled = true;
+  closeMoreMenu();
   elements.resultCard.querySelectorAll("button, input, select").forEach((control) => {
     control.disabled = true;
   });
@@ -993,6 +1414,52 @@ async function checkForUpdates() {
   }
 }
 
+function closeMoreMenu() {
+  elements.morePopover.hidden = true;
+  elements.moreButton.setAttribute("aria-expanded", "false");
+}
+
+function toggleMoreMenu() {
+  const opening = elements.morePopover.hidden;
+  elements.morePopover.hidden = !opening;
+  elements.moreButton.setAttribute("aria-expanded", String(opening));
+}
+
+function openTaskCenter(jobId = "") {
+  closeMoreMenu();
+  if (!elements.taskCenterDialog.open) elements.taskCenterDialog.showModal();
+  if (jobId) {
+    window.setTimeout(() => {
+      const item = elements.taskCenterList.querySelector(`[data-job-id="${CSS.escape(jobId)}"]`);
+      if (item) {
+        item.scrollIntoView({ block: "center", behavior: "smooth" });
+        item.classList.add("job-focus");
+        window.setTimeout(() => item.classList.remove("job-focus"), 1500);
+      }
+    }, 60);
+  }
+  icons();
+}
+
+async function chooseSettingFolder() {
+  try {
+    const data = await requestJson("/api/choose-folder", {
+      method: "POST",
+      body: JSON.stringify({ initial: elements.settingSaveDir.value || elements.saveDir.value }),
+      timeoutMs: 125000,
+    });
+    if (!data.cancelled && data.path) elements.settingSaveDir.value = data.path;
+  } catch (error) {
+    showToast(error.message);
+  }
+}
+
+function handleJobListClick(event) {
+  const button = event.target.closest("[data-job-action]");
+  const jobElement = event.target.closest("[data-job-id]");
+  if (button && jobElement) handleJobAction(jobElement.dataset.jobId, button.dataset.jobAction, button);
+}
+
 function setupBroadcast() {
   if (!("BroadcastChannel" in window)) return;
   state.broadcast = new BroadcastChannel("clipfetch-local");
@@ -1010,11 +1477,23 @@ elements.form.addEventListener("submit", parseLink);
 elements.pasteButton.addEventListener("click", pasteFromClipboard);
 elements.parseCancel.addEventListener("click", cancelParsing);
 elements.chooseFolder.addEventListener("click", chooseFolder);
+elements.settingChooseFolder.addEventListener("click", chooseSettingFolder);
+elements.chooseCookieFile.addEventListener("click", chooseCookieFile);
 elements.quitButton.addEventListener("click", quitApplication);
 elements.settingsButton.addEventListener("click", openSettings);
+elements.menuSettings.addEventListener("click", () => { closeMoreMenu(); openSettings(); });
+elements.moreButton.addEventListener("click", toggleMoreMenu);
+elements.taskCenterButton.addEventListener("click", () => openTaskCenter());
+elements.openTaskCenter.addEventListener("click", () => openTaskCenter());
+elements.showAllRailJobs.addEventListener("click", () => openTaskCenter());
+elements.mobileProgress.addEventListener("click", () => openTaskCenter());
+elements.taskCenterClose.addEventListener("click", () => elements.taskCenterDialog.close());
 elements.settingsForm.addEventListener("submit", saveSettings);
 elements.settingsCancel.addEventListener("click", () => elements.settingsDialog.close());
-elements.diagnosticsButton.addEventListener("click", openDiagnostics);
+elements.diagnosticsButton.addEventListener("click", () => { closeMoreMenu(); openDiagnostics(); });
+elements.menuUpdate.addEventListener("click", () => { closeMoreMenu(); checkForUpdates(); });
+elements.settingsDiagnostics.addEventListener("click", () => { elements.settingsDialog.close(); openDiagnostics(); });
+elements.settingsUpdate.addEventListener("click", () => { elements.settingsDialog.close(); checkForUpdates(); });
 elements.diagnosticsClose.addEventListener("click", () => elements.diagnosticsDialog.close());
 elements.diagnosticsCopy.addEventListener("click", copyDiagnostics);
 elements.diagnosticsLog.addEventListener("click", downloadDiagnosticsLog);
@@ -1024,10 +1503,19 @@ elements.quitDialog.addEventListener("click", (event) => {
   const button = event.target.closest("[data-quit-mode]");
   if (button) finishQuit(button.dataset.quitMode);
 });
-elements.jobList.addEventListener("click", (event) => {
-  const button = event.target.closest("[data-job-action]");
-  const jobElement = event.target.closest("[data-job-id]");
-  if (button && jobElement) handleJobAction(jobElement.dataset.jobId, button.dataset.jobAction, button);
+elements.jobList.addEventListener("click", handleJobListClick);
+elements.taskCenterList.addEventListener("click", handleJobListClick);
+elements.mobilePrimaryAction.addEventListener("click", () => {
+  const joinedId = elements.mobilePrimaryAction.dataset.joinedJob;
+  if (joinedId) return openTaskCenter(joinedId);
+  const mode = elements.mobilePrimaryAction.dataset.mode || currentResultMode(state.result);
+  elements.resultCard.querySelector(`[data-download-mode="${mode}"]`)?.click();
+});
+elements.lightboxClose.addEventListener("click", () => elements.lightboxDialog.close());
+elements.lightboxPrev.addEventListener("click", () => openLightbox(state.previewIndex - 1));
+elements.lightboxNext.addEventListener("click", () => openLightbox(state.previewIndex + 1));
+elements.lightboxDialog.addEventListener("click", (event) => {
+  if (event.target === elements.lightboxDialog) elements.lightboxDialog.close();
 });
 document.querySelectorAll("[data-job-filter]").forEach((button) => {
   button.addEventListener("click", () => {
@@ -1046,6 +1534,15 @@ document.addEventListener("visibilitychange", () => {
     return;
   }
   if (state.polling && !state.exited && !state.pollInFlight) refreshJobs(false);
+});
+document.addEventListener("click", (event) => {
+  if (!event.target.closest(".more-menu")) closeMoreMenu();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeMoreMenu();
+  if (!elements.lightboxDialog.open) return;
+  if (event.key === "ArrowLeft") openLightbox(state.previewIndex - 1);
+  if (event.key === "ArrowRight") openLightbox(state.previewIndex + 1);
 });
 window.addEventListener("resize", () => updateMobileProgress([...state.jobs.values()]));
 

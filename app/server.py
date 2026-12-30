@@ -608,6 +608,49 @@ $owner.Dispose()
         return jsonify({"ok": False, "error": "系统文件夹选择窗口无法打开，可以直接输入保存路径。", "code": "folder_failed"}), 500
 
 
+@app.post("/api/choose-cookie-file")
+def choose_cookie_file():
+    try:
+        script = r"""
+Add-Type -AssemblyName System.Windows.Forms
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.StartPosition = 'Manual'
+$owner.Location = New-Object System.Drawing.Point(-2000, -2000)
+$owner.ShowInTaskbar = $false
+$dialog = New-Object System.Windows.Forms.OpenFileDialog
+$dialog.Title = '选择 Netscape cookies.txt'
+$dialog.Filter = 'Cookie 文本文件 (*.txt)|*.txt|所有文件 (*.*)|*.*'
+$dialog.CheckFileExists = $true
+if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+    [Console]::Out.Write($dialog.FileName)
+}
+$owner.Dispose()
+"""
+        completed = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-STA", "-Command", script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        selected = completed.stdout.strip()
+        if not selected:
+            return jsonify({"ok": True, "data": {"cancelled": True}})
+        path = Path(selected).expanduser().resolve(strict=False)
+        if not path.is_file() or path.stat().st_size > 2 * 1024 * 1024:
+            return jsonify({"ok": False, "error": "Cookie 文件不存在或超过 2 MB。", "code": "invalid_cookie_file"}), 400
+        return jsonify({"ok": True, "data": {"path": str(path), "cancelled": False}})
+    except subprocess.TimeoutExpired:
+        return jsonify({"ok": False, "error": "文件选择窗口等待超时。", "code": "cookie_timeout"}), 504
+    except Exception:
+        return jsonify({"ok": False, "error": "无法打开文件选择窗口，可以直接输入文件路径。", "code": "cookie_failed"}), 500
+
+
 ALLOWED_IMAGE_SUFFIXES = (
     ".hdslb.com",
     ".biliimg.com",
